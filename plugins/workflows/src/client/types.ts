@@ -243,6 +243,8 @@ export interface JobSummary {
   id: string
   seq?: number
   status?: string
+  /** 可选的可读标题；没有时页面回退到输入摘要。 */
+  title?: string
   inputSummary?: string
   definitionVersion?: number
   delivery?: DeliveryRule
@@ -380,6 +382,8 @@ export interface JobDetail {
     workflowId?: string
     workflowName?: string
     workflowVersion?: number
+    /** 可选的可读标题；旧 Host / 旧记录没有。 */
+    title?: string
     starter?: Starter | null
     input?: unknown
     delivery?: DeliveryRule
@@ -475,6 +479,8 @@ export interface TaskFormState {
 /** 新建作业表单的草稿。 */
 export interface NewJobState {
   open: boolean
+  /** 可选的可读标题；留空时列表回退到输入摘要。 */
+  title: string
   /** 发起人填的任务内容（按 start.content schema 渲染）。 */
   content: Record<string, string>
   /** `starter` 或 `assistant:<id>`。 */

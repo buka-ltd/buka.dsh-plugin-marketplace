@@ -405,6 +405,8 @@ export interface JobRecord {
   readonly workflowVersion: number
   readonly workflowName: string
   readonly workflowDescription: string
+  /** 可选的可读标题；旧记录没有该字段，页面回退到输入摘要。 */
+  readonly title?: string | undefined
   /** 创建时钉住的完整定义快照。 */
   readonly definition: WorkflowDefinition
   readonly status: JobStatus
@@ -499,7 +501,7 @@ export interface WorkerUsageJob {
   readonly jobSeq: number
   readonly workflowId: string
   readonly workflowName: string
-  /** 作业展示名（取钉住的工作流名）。 */
+  /** 作业展示名：可选标题，没有时取钉住的工作流名。 */
   readonly jobName: string
 }
 

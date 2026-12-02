@@ -72,6 +72,7 @@ export interface AppActions extends ActionDeps {
   setWorkflowEnabled: (active: boolean) => Promise<void>
   openNewJob: () => void
   closeNewJob: () => void
+  setNewJobTitle: (value: string) => void
   setNewJobContent: (name: string, value: string) => void
   setNewJobDelivery: (value: string) => void
   submitNewJob: () => Promise<void>
@@ -332,14 +333,35 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
     openNewJob() {
       setState((current) => ({
         ...current,
-        newJob: { open: true, content: {}, delivery: 'starter', error: null, submitting: false },
+        newJob: {
+          open: true,
+          title: '',
+          content: {},
+          delivery: 'starter',
+          error: null,
+          submitting: false,
+        },
       }))
     },
 
     closeNewJob() {
       setState((current) => ({
         ...current,
-        newJob: { open: false, content: {}, delivery: 'starter', error: null, submitting: false },
+        newJob: {
+          open: false,
+          title: '',
+          content: {},
+          delivery: 'starter',
+          error: null,
+          submitting: false,
+        },
+      }))
+    },
+
+    setNewJobTitle(value) {
+      setState((current) => ({
+        ...current,
+        newJob: { ...current.newJob, title: value, error: null },
       }))
     },
 
@@ -410,6 +432,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
       try {
         const body = await postJson<{ jobId?: string }>(JOB_START_ROUTE, {
           workflowId,
+          title: draft.title.trim(),
           content,
           delivery,
         })
@@ -422,6 +445,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
             ...now,
             newJob: {
               open: false,
+              title: '',
               content: {},
               delivery: 'starter',
               error: null,

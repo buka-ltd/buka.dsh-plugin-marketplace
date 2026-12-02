@@ -121,6 +121,8 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
     0,
   )
   const unavailable = job.availability?.available === false
+  const title = typeof job.title === 'string' ? job.title.trim() : ''
+  const summary = typeof job.inputSummary === 'string' ? job.inputSummary : ''
   const done = typeof job.taskCounts?.completed === 'number' ? job.taskCounts.completed : 0
   const ready = typeof job.taskCounts?.ready === 'number' ? job.taskCounts.ready : 0
   const running = typeof job.taskCounts?.running === 'number' ? job.taskCounts.running : 0
@@ -159,7 +161,11 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
           'span',
           { className: 'buka-workflows-cardTitleGroup' },
           h('span', { className: 'buka-workflows-seq' }, fill(t, 'jobSeq', { seq: job.seq ?? 0 })),
-          h('span', { className: 'buka-workflows-cardTitle' }, job.inputSummary ?? job.id),
+          h(
+            'span',
+            { className: 'buka-workflows-cardTitle' },
+            title !== '' ? title : summary !== '' ? summary : job.id,
+          ),
         ),
         h(
           'span',
@@ -171,6 +177,9 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
           renderStatusTag(t, job.status, 'job'),
         ),
       ),
+      title !== '' && summary !== ''
+        ? h('span', { className: 'buka-workflows-cardDesc' }, summary)
+        : null,
       h('span', { className: 'buka-workflows-meta' }, parts.join(' · ')),
       total > 0
         ? h(

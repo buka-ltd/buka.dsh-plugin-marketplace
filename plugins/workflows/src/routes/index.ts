@@ -204,6 +204,7 @@ export function registerWorkflowRoutes({ ctx, ready }: WorkflowRouteDeps): void 
       const job = await engine.createJobFromHuman({
         workflowId,
         content: (record.content ?? {}) as never,
+        title: record.title,
         delivery: (record.delivery ?? { kind: 'starter' }) as never,
       })
       sendJson(res, 200, { ok: true, jobId: job.id, seq: job.seq })

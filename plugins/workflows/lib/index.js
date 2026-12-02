@@ -417,6 +417,7 @@ function jobModeSectionText() {
 		"- 先调用 `workflow_job_options` 查看当前可启动的工作流：每项的 id、名称、描述、开始节点输入 schema，以及暂时不可启动的原因。",
 		"- 按用户描述挑最匹配的一个。用户没有说明用哪个、或几个都像时，先问用户确认，不要猜；用户点名了 id 或名称就直接用那个。",
 		"- 选定后按该工作流的开始节点 schema 向用户补齐输入（用户已经说过的不要重复问），然后调用 `workflow_job_start`。",
+		"- 建单时顺便给作业一个简短、可读的标题（按这次要解决的问题概括）；用户明确不要标题时可以省略，页面会回退到输入摘要。",
 		"- 本会话只能启动一个作业；启动后模式结束，最终报告会回到本会话，确认收到用 `workflow_task_complete`。",
 		"- 如果 `workflow_job_start` 报出作业启动失败、或本会话已经启动过作业，把原因告诉用户并让 ta 新建会话重试；不要反复调用。",
 		"- 不启动就退出：让用户执行 `/job off`。"
@@ -3639,6 +3640,34 @@ function assertJobTransition(jobId, from, to) {
 	if (canTransitionJob(from, to)) return;
 	throw new Error(`job ${jobId}: illegal status transition ${from} -> ${to}`);
 }
+/**
+* 读取一个作业标题输入。
+*
+* 非字符串、空串与全空白都视为「没有标题」；不在这里截断，超出上限要由
+* 调用方明确拒绝，避免静默改写用户输入。
+*
+* @param value 请求体或工具参数里的原始标题
+* @returns 规范化后的标题与校验说明
+*/
+function readJobTitle(value) {
+	if (typeof value !== "string") return {
+		title: void 0,
+		problem: null
+	};
+	const title = value.replace(/\s+/gu, " ").trim();
+	if (title === "") return {
+		title: void 0,
+		problem: null
+	};
+	if (Array.from(title).length > 120) return {
+		title,
+		problem: `job title must be at most ${String(120)} characters`
+	};
+	return {
+		title,
+		problem: null
+	};
+}
 // .build/workflows/engine/prompt.js
 /**
 * 任务执行提示组装。
@@ -4013,6 +4042,7 @@ function jobSummary(job, tasks, availability) {
 		id: job.id,
 		seq: job.seq,
 		status: job.status,
+		...job.title === void 0 ? {} : { title: job.title },
 		inputSummary: job.inputSummary,
 		definitionVersion: job.definition.version,
 		delivery: job.delivery,
@@ -4809,7 +4839,7 @@ var WorkflowEngine = class {
 	/**
 	* 页面人启动作业：发起人填的任务内容就是启动任务的内容，启动任务即刻完成。
 	*
-	* @param input 工作流、任务内容与交回方式
+	* @param input 工作流、任务内容、可选标题与交回方式
 	* @returns 新作业
 	*/
 	async createJobFromHuman(input) {
@@ -4822,13 +4852,14 @@ var WorkflowEngine = class {
 			workers,
 			starter: { kind: "human" },
 			content: input.content,
+			title: this.resolveJobTitle(input.title),
 			delivery: this.resolveDelivery(definition, input.delivery, { kind: "human" }, workers)
 		});
 	}
 	/**
 	* 会话启动作业：发起人会话给出任务内容，启动任务即刻完成。
 	*
-	* @param input 工作流、任务内容、发起人会话与交回方式
+	* @param input 工作流、任务内容、发起人会话、可选标题与交回方式
 	* @returns 新作业
 	*/
 	async createJobFromSession(input) {
@@ -4845,6 +4876,7 @@ var WorkflowEngine = class {
 			workers,
 			starter,
 			content: input.content,
+			title: this.resolveJobTitle(input.title),
 			delivery: this.resolveDelivery(definition, input.delivery, starter, workers)
 		});
 	}
@@ -4907,6 +4939,7 @@ var WorkflowEngine = class {
 			definition,
 			starter,
 			content: input.content,
+			title: input.title,
 			delivery: input.delivery,
 			...input.restartedFrom === void 0 ? {} : { restartedFrom: input.restartedFrom }
 		});
@@ -5034,6 +5067,17 @@ var WorkflowEngine = class {
 		const problems = contentIssues(schema, content);
 		if (problems.length > 0) throw new WorkflowError("invalid-input", `content does not match the workflow input: ${problems.map((issue) => `${issue.path} ${issue.message}`).join("; ")}`);
 	}
+	/**
+	* 读取并校验可选的作业标题。
+	*
+	* @param value 请求体或工具参数里的原始标题
+	* @returns 规范化后的标题；留空时是 undefined
+	*/
+	resolveJobTitle(value) {
+		const { title, problem } = readJobTitle(value);
+		if (problem !== null) throw new WorkflowError("invalid-title", problem);
+		return title;
+	}
 	/** 校验交回方式：被点名的助理必须存在且是智能体（不看任何标记）。 */
 	resolveDelivery(_definition, delivery, _starter, workers) {
 		if (delivery === void 0 || delivery.kind === "starter") return { kind: "starter" };
@@ -5079,6 +5123,7 @@ var WorkflowEngine = class {
 			workflowVersion: version,
 			workflowName: input.definition.name,
 			workflowDescription: input.definition.description ?? "",
+			...input.title === void 0 ? {} : { title: input.title },
 			definition: input.definition,
 			status: "running",
 			starter: input.starter,
@@ -5119,6 +5164,7 @@ var WorkflowEngine = class {
 				workflowId: job.workflowId,
 				workflowName: job.workflowName,
 				workflowVersion: job.workflowVersion,
+				...job.title === void 0 ? {} : { title: job.title },
 				starter: job.starter,
 				input: job.input,
 				delivery: deliveryView(job.delivery, workers),
@@ -5231,7 +5277,7 @@ var WorkflowEngine = class {
 				jobSeq: job.seq,
 				workflowId: job.workflowId,
 				workflowName: job.workflowName,
-				jobName: job.workflowName
+				jobName: job.title ?? job.workflowName
 			});
 			else finishedJobs += 1;
 		}
@@ -5985,6 +6031,7 @@ var WorkflowEngine = class {
 			workers,
 			starter: { kind: "human" },
 			content: source.input,
+			title: source.title,
 			delivery,
 			restartedFrom: source.id
 		});
@@ -7521,6 +7568,7 @@ function registerWorkflowRoutes({ ctx, ready }) {
 			const job = await (await ready()).createJobFromHuman({
 				workflowId,
 				content: record.content ?? {},
+				title: record.title,
 				delivery: record.delivery ?? { kind: "starter" }
 			});
 			sendJson$1(res, 200, {
@@ -13335,7 +13383,7 @@ function registerWorkflowTools(deps) {
 	}), (context) => inJobMode(context.agent));
 	register(defineTool({
 		name: "workflow_job_start",
-		description: "Start the workflow job of this session's job mode. This session may start exactly one job, and only while in job mode: enter it by making /job the first message of a new session, then pick the workflow with workflow_job_options. Pass that workflow's id and a `content` object matching the start node JSON Schema listed for it; omit `content` when it has no fields. If the input or initialization fails, a failed job and a failed start task are kept as a trace and the error names the job. The job runs on the board; the final report is delivered back into this conversation and you confirm it with workflow_task_complete.",
+		description: "Start the workflow job of this session's job mode. This session may start exactly one job, and only while in job mode: enter it by making /job the first message of a new session, then pick the workflow with workflow_job_options. Pass that workflow's id and a `content` object matching the start node JSON Schema listed for it; omit `content` when it has no fields. Optionally pass a short human-readable `title` so the job is easy to recognise on the board and in the list. If the input or initialization fails, a failed job and a failed start task are kept as a trace and the error names the job. The job runs on the board; the final report is delivered back into this conversation and you confirm it with workflow_task_complete.",
 		parameters: {
 			workflowId: {
 				type: "string",
@@ -13345,6 +13393,10 @@ function registerWorkflowTools(deps) {
 			content: {
 				type: "json",
 				description: "Workflow input matching the start node JSON Schema listed by workflow_job_options; omit for no input."
+			},
+			title: {
+				type: "string",
+				description: "Optional short human-readable job title (at most 120 characters), e.g. \"Release v2.3 to production\". Omit to fall back to an input summary."
 			},
 			delivery: {
 				type: "json",
@@ -13390,13 +13442,14 @@ function registerWorkflowTools(deps) {
 				workflowId,
 				content: args.content ?? {},
 				sessionId,
+				title: typeof args.title === "string" ? args.title : void 0,
 				delivery: args.delivery
 			});
 			return {
 				jobId: job.id,
 				seq: job.seq,
 				workflowName: job.workflowName,
-				message: `已创建作业 #${job.seq}「${job.workflowName}」，任务已进入看板调度。作业结束后最终报告会回到本会话，调用 workflow_task_complete 确认收到。`
+				message: `已创建作业 #${job.seq}${job.title === void 0 ? `「${job.workflowName}」` : `「${job.title}」`}，任务已进入看板调度。作业结束后最终报告会回到本会话，调用 workflow_task_complete 确认收到。`
 			};
 		}
 	}), (context) => inJobMode(context.agent));
@@ -13440,7 +13493,7 @@ function defineJobStatusTool(ready) {
 					const status = String(task.status);
 					counts.set(status, (counts.get(status) ?? 0) + 1);
 				}
-				return text$1(`作业 #${String(job.seq)}「${String(job.workflowName)}」状态 ${String(job.status)}\n任务：${[...counts].map(([status, count]) => `${status}=${count}`).join(" ") || "（无）"}`);
+				return text$1(`作业 #${String(job.seq)}${typeof job.title === "string" && job.title !== "" ? `「${job.title}」` : `「${String(job.workflowName)}」`}状态 ${String(job.status)}\n任务：${[...counts].map(([status, count]) => `${status}=${count}`).join(" ") || "（无）"}`);
 			}
 		},
 		async execute(args, exec) {

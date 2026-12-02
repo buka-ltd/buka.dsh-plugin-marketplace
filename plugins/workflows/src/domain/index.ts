@@ -7,4 +7,5 @@
 export * from './availability.ts'
 export * from './ids.ts'
 export * from './status.ts'
+export * from './title.ts'
 export * from './types.ts'

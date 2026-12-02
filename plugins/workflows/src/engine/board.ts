@@ -256,6 +256,7 @@ export function jobSummary(
     id: job.id,
     seq: job.seq,
     status: job.status,
+    ...(job.title === undefined ? {} : { title: job.title }),
     inputSummary: job.inputSummary,
     definitionVersion: job.definition.version,
     delivery: job.delivery,

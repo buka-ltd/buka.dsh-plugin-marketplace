@@ -482,6 +482,9 @@ window.__ModuleLoader__.load({
     	newJobDeliveryHint: "Hand it back to you, or let an assistant receive it for you.",
     	newJobDeliveryStarter: "Back to me",
     	newJobDeliveryAssistant: "To my assistant",
+    	newJobTitleLabel: "Job title (optional)",
+    	newJobTitlePlaceholder: "e.g. Release v2.3 to production",
+    	newJobTitleHint: "A short readable name for the board and list; leave blank to use the input summary.",
     	newJobTitle: "New job",
     	newJobHint: "Tell the workflow what needs to be done this time.",
     	newJobSubmit: "Start job",
@@ -781,6 +784,9 @@ window.__ModuleLoader__.load({
     	newJobDeliveryHint: "交回你自己，或让助理代收。",
     	newJobDeliveryStarter: "交回我",
     	newJobDeliveryAssistant: "交给我的助理",
+    	newJobTitleLabel: "作业标题（可选）",
+    	newJobTitlePlaceholder: "例如：发布 v2.3 到生产",
+    	newJobTitleHint: "起一个方便在看板和列表里识别的短标题；留空时用输入摘要。",
     	newJobTitle: "新建作业",
     	newJobHint: "告诉工作流这次要做什么。",
     	newJobSubmit: "启动作业",
@@ -4606,6 +4612,21 @@ window.__ModuleLoader__.load({
     	const contentSchema = isRecord(definition?.start?.content) ? definition.start.content : null;
     	const hasFields = schemaFields(contentSchema).length > 0;
     	const assistants = asArray(state.workflow.data?.assistants).filter((assistant) => typeof assistant.id === "string" && assistant.id !== "" || typeof assistant.name === "string" && assistant.name !== "");
+    	const titleSection = h("div", {
+    		key: "title",
+    		className: "buka-workflows-field"
+    	}, h("label", {
+    		className: "buka-workflows-fieldLabel",
+    		htmlFor: "buka-workflows-newjob-title"
+    	}, t("newJobTitleLabel")), h(_deepseek_ai_dsh_client_ui_primitives.Input, {
+    		id: "buka-workflows-newjob-title",
+    		type: "text",
+    		value: dialog.title,
+    		maxLength: 120,
+    		placeholder: t("newJobTitlePlaceholder"),
+    		className: "buka-workflows-input",
+    		onChange: (event) => actions.setNewJobTitle(event.target.value)
+    	}), h("p", { className: "buka-workflows-fieldHint" }, t("newJobTitleHint")));
     	const contentSection = h("section", {
     		key: "content",
     		className: "buka-workflows-dialogSection"
@@ -4634,6 +4655,7 @@ window.__ModuleLoader__.load({
     			key: "hint",
     			className: "buka-workflows-hint"
     		}, t("newJobHint")),
+    		titleSection,
     		contentSection,
     		deliverySection,
     		dialog.error === null ? null : h("p", {
@@ -5220,6 +5242,8 @@ window.__ModuleLoader__.load({
     	const legacy = typeof job.definitionVersion === "number" && job.definitionVersion < 7;
     	const total = Object.values(job.taskCounts ?? {}).reduce((sum, value) => sum + (typeof value === "number" ? value : 0), 0);
     	const unavailable = job.availability?.available === false;
+    	const title = typeof job.title === "string" ? job.title.trim() : "";
+    	const summary = typeof job.inputSummary === "string" ? job.inputSummary : "";
     	const done = typeof job.taskCounts?.completed === "number" ? job.taskCounts.completed : 0;
     	const ready = typeof job.taskCounts?.ready === "number" ? job.taskCounts.ready : 0;
     	const running = typeof job.taskCounts?.running === "number" ? job.taskCounts.running : 0;
@@ -5240,7 +5264,7 @@ window.__ModuleLoader__.load({
     		disabled: legacy,
     		title: legacy ? t("jobLegacyHint") : void 0,
     		onClick: legacy ? void 0 : () => actions.openJob(workflowId, job.id)
-    	}, h("span", { className: "buka-workflows-cardHead" }, h("span", { className: "buka-workflows-cardTitleGroup" }, h("span", { className: "buka-workflows-seq" }, fill(t, "jobSeq", { seq: job.seq ?? 0 })), h("span", { className: "buka-workflows-cardTitle" }, job.inputSummary ?? job.id)), h("span", { className: "buka-workflows-cardTags" }, oldVersion ? h("span", { className: "buka-workflows-tag" }, t("jobLegacy")) : null, unavailable ? h("span", { className: "buka-workflows-tag" }, t("workerUnavailable")) : null, renderStatusTag(t, job.status, "job"))), h("span", { className: "buka-workflows-meta" }, parts.join(" · ")), total > 0 ? h("span", {
+    	}, h("span", { className: "buka-workflows-cardHead" }, h("span", { className: "buka-workflows-cardTitleGroup" }, h("span", { className: "buka-workflows-seq" }, fill(t, "jobSeq", { seq: job.seq ?? 0 })), h("span", { className: "buka-workflows-cardTitle" }, title !== "" ? title : summary !== "" ? summary : job.id)), h("span", { className: "buka-workflows-cardTags" }, oldVersion ? h("span", { className: "buka-workflows-tag" }, t("jobLegacy")) : null, unavailable ? h("span", { className: "buka-workflows-tag" }, t("workerUnavailable")) : null, renderStatusTag(t, job.status, "job"))), title !== "" && summary !== "" ? h("span", { className: "buka-workflows-cardDesc" }, summary) : null, h("span", { className: "buka-workflows-meta" }, parts.join(" · ")), total > 0 ? h("span", {
     		className: "buka-workflows-progress",
     		"aria-hidden": true
     	}, h("span", {
@@ -5415,9 +5439,12 @@ window.__ModuleLoader__.load({
     	};
     	const job = state.job.data?.job;
     	const version = typeof job?.workflowVersion === "number" ? ` · v${job.workflowVersion}` : "";
+    	const seq = typeof job?.seq === "number" ? fill(t, "jobSeq", { seq: job.seq }) : "";
+    	const title = typeof job?.title === "string" ? job.title.trim() : "";
+    	const workflow = `${job?.workflowName ?? ""}${version}`;
     	return {
-    		title: typeof job?.seq === "number" ? fill(t, "jobSeq", { seq: job.seq }) : t("jobTitle"),
-    		subtitle: `${job?.workflowName ?? ""}${version}`
+    		title: title !== "" ? title : seq !== "" ? seq : t("jobTitle"),
+    		subtitle: title === "" ? workflow : [seq, workflow].filter((part) => part !== "").join(" · ")
     	};
     }
     /**
@@ -5875,6 +5902,7 @@ window.__ModuleLoader__.load({
     				...current,
     				newJob: {
     					open: true,
+    					title: "",
     					content: {},
     					delivery: "starter",
     					error: null,
@@ -5887,10 +5915,21 @@ window.__ModuleLoader__.load({
     				...current,
     				newJob: {
     					open: false,
+    					title: "",
     					content: {},
     					delivery: "starter",
     					error: null,
     					submitting: false
+    				}
+    			}));
+    		},
+    		setNewJobTitle(value) {
+    			setState((current) => ({
+    				...current,
+    				newJob: {
+    					...current.newJob,
+    					title: value,
+    					error: null
     				}
     			}));
     		},
@@ -5971,6 +6010,7 @@ window.__ModuleLoader__.load({
     			try {
     				const body = await postJson(JOB_START_ROUTE, {
     					workflowId,
+    					title: draft.title.trim(),
     					content,
     					delivery
     				});
@@ -5986,6 +6026,7 @@ window.__ModuleLoader__.load({
     						...now,
     						newJob: {
     							open: false,
+    							title: "",
     							content: {},
     							delivery: "starter",
     							error: null,
@@ -6438,6 +6479,7 @@ window.__ModuleLoader__.load({
     		finalTask: idle(),
     		newJob: {
     			open: false,
+    			title: "",
     			content: {},
     			delivery: "starter",
     			error: null,
@@ -6836,6 +6878,7 @@ window.__ModuleLoader__.load({
     		},
     		newJob: {
     			open: false,
+    			title: "",
     			content: {},
     			delivery: "starter",
     			error: null,
@@ -10235,9 +10278,9 @@ window.__ModuleLoader__.load({
     * 间距与字号只用 `theme.ts` 的刻度变量。
     *
     * 列表条目（`.buka-workflows-card`）的背景只在内容列内，不再用负 margin
-    * 外扩：两个页面既是滚动容器又带 `overflow-x:hidden`，外扩的部分会被裁掉，
-    * 滚动条出现 / 消失时右侧还会跟着抖。滚动容器统一 `scrollbar-gutter:stable`，
-    * 让滚动条一出现就预留槽位，切页签时版面不横移。
+    * 外扩：滚动容器统一 `scrollbar-gutter:stable`，让滚动条一出现就预留槽位，
+    * 切页签时版面不横移。滚动发生在正文（`.buka-workflows-body`）而不是整页：
+    * 页头留在滚动区外，滚动条从页头下方开始，不会伸进 DSH 的窗口边缘。
     */
     /** 页面样式。 */
     const CSS$1 = `
@@ -10283,12 +10326,13 @@ window.__ModuleLoader__.load({
     @media (width<=767px){.buka-workflows-home{--buka-inset:20px}}
     @media (prefers-reduced-motion:reduce){.buka-workflows-home{--buka-motion-fast:0ms;--buka-motion:0ms}}
 
-    .buka-workflows-home{box-sizing:border-box;height:100%;min-height:0;padding:0 var(--buka-inset, clamp(24px,4vw,48px));background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);display:flex;justify-content:center;overflow:hidden}
-    .buka-workflows-frame{width:100%;max-width:var(--buka-column, 1120px);min-height:0;display:flex;flex-direction:column}
+    .buka-workflows-home{box-sizing:border-box;height:100%;max-height:100%;min-height:0;padding:0 var(--buka-inset, clamp(24px,4vw,48px));background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);display:flex;justify-content:center;overflow:hidden}
+    .buka-workflows-frame{width:100%;max-width:var(--buka-column, 1120px);height:100%;max-height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
     .buka-workflows-homeTabList{width:fit-content;max-width:100%}
-    .buka-workflows-page{box-sizing:border-box;flex:1 1 auto;min-height:0;width:100%;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable}
+    .buka-workflows-page{box-sizing:border-box;flex:1 1 auto;height:100%;max-height:100%;min-height:0;width:100%;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);display:flex;flex-direction:column;overflow:hidden}
     .buka-workflows-page.is-graph{overflow:hidden}
-    .buka-workflows-head{box-sizing:border-box;flex:none;padding:calc(var(--buka-space-5, 24px) + var(--dsh-frame-top-clearance,0px)) 0 0;background:var(--dsw-alias-bg-base);z-index:2;position:sticky;top:0}
+    .buka-workflows-head{box-sizing:border-box;flex:none;padding:calc(var(--buka-space-5, 24px) + var(--dsh-frame-top-clearance,0px)) 0 0;background:var(--dsw-alias-bg-base)}
+    .buka-workflows-page:not(.is-graph):not(.is-types) .buka-workflows-head{padding-right:var(--dsh-scrollbar-width, 5px)}
     .buka-workflows-headInner{width:100%;display:flex;flex-direction:column;gap:var(--buka-space-4, 16px)}
     .buka-workflows-bar{display:flex;align-items:center;justify-content:space-between;gap:var(--buka-space-4, 16px);min-height:var(--buka-control-sm, 28px)}
     .buka-workflows-barTabs{display:flex;align-items:center;min-width:0;flex:1 1 auto}
@@ -10310,7 +10354,8 @@ window.__ModuleLoader__.load({
     .buka-workflows-detailTab:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:calc(-1 * var(--dsw-focus-ring-width))}
     .buka-workflows-detailTabDot{width:7px;height:7px;flex:none;border-radius:999px;background:var(--dsw-alias-state-business-primary)}
     .buka-workflows-tabList{width:fit-content;max-width:100%}
-    .buka-workflows-body{box-sizing:border-box;width:100%;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:var(--buka-space-5, 24px) 0 var(--buka-space-7, 48px);animation:buka-enter var(--buka-motion, 160ms) var(--buka-ease, cubic-bezier(.2,0,0,1))}
+    .buka-workflows-body{box-sizing:border-box;width:100%;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:var(--buka-space-5, 24px) 0 var(--buka-space-7, 48px);animation:buka-enter var(--buka-motion, 160ms) var(--buka-ease, cubic-bezier(.2,0,0,1));overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable}
+    .buka-workflows-body>*{flex:none}
     .buka-workflows-body.is-graph{overflow:hidden;padding-bottom:0}
     .buka-workflows-body.is-graph .buka-workflows-detail,.buka-workflows-body.is-graph .buka-workflows-definitionPane,.buka-workflows-body.is-graph .buka-workflows-graphPane{flex:1 1 auto;min-height:0}
     .buka-workflows-page.is-types{overflow:hidden}
@@ -10370,9 +10415,9 @@ window.__ModuleLoader__.load({
     .buka-workflows-kvKey{color:var(--dsw-alias-label-tertiary);flex:0 0 96px;min-width:0}
     .buka-workflows-kvValue{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;min-width:0;flex:1 1 auto}
     .buka-workflows-values{display:flex;flex-direction:column;gap:var(--buka-space-2, 8px)}
-    .buka-workflows-valueRow{display:flex;flex-wrap:wrap;gap:var(--buka-space-1, 4px) var(--buka-space-3, 12px);font-size:var(--buka-text-body, 13px);line-height:var(--buka-line-20, 20px)}
-    .buka-workflows-valueKey{display:inline-flex;align-items:center;gap:var(--buka-space-2, 8px);color:var(--dsw-alias-label-tertiary);flex:0 0 96px;min-width:0;font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px)}
-    .buka-workflows-valueValue{flex:1 1 auto;min-width:0;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;white-space:pre-wrap}
+    .buka-workflows-valueRow{display:flex;flex-direction:column;gap:var(--buka-space-1, 4px);font-size:var(--buka-text-body, 13px);line-height:var(--buka-line-20, 20px)}
+    .buka-workflows-valueKey{display:inline-flex;align-items:flex-start;flex-wrap:wrap;gap:var(--buka-space-2, 8px);color:var(--dsw-alias-label-tertiary);flex:0 0 auto;min-width:0;max-width:100%;font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px)}
+    .buka-workflows-valueValue{width:100%;min-width:0;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;white-space:pre-wrap}
     .buka-workflows-definitionPane{display:flex;flex-direction:column;gap:var(--buka-space-3, 12px);min-width:0;min-height:0}
     .buka-workflows-graphPane{display:flex;flex-direction:column;min-width:0;min-height:0}
     .buka-workflows-graphViewport{display:flex;align-items:flex-start;justify-content:center;width:100%;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
@@ -10482,13 +10527,13 @@ window.__ModuleLoader__.load({
     .buka-workflows-finalCard{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 35%,transparent)}
     .buka-workflows-finalHead{display:flex;align-items:center;gap:var(--buka-space-2, 8px);flex-wrap:wrap}
     .buka-workflows-inlineGroup{display:inline-flex;align-items:center;gap:var(--buka-space-2, 8px);flex-wrap:wrap}
-    .buka-workflows-outputsPane{display:flex;flex-direction:column;gap:var(--buka-space-5, 24px);min-width:0}
-    .buka-workflows-outputGroup{display:flex;flex-direction:column;gap:var(--buka-space-2, 8px);min-width:0}
+    .buka-workflows-outputsPane{display:flex;flex-direction:column;gap:var(--buka-space-5, 24px);min-width:0;min-height:0}
+    .buka-workflows-outputGroup{display:flex;flex-direction:column;gap:var(--buka-space-2, 8px);min-width:0;min-height:0}
     .buka-workflows-outputGroupHead{display:flex;align-items:center;gap:var(--buka-space-2, 8px);flex-wrap:wrap;min-width:0}
     .buka-workflows-outputGroupTitle{font-size:var(--buka-text-body, 13px);font-weight:600;line-height:var(--buka-line-20, 20px);overflow-wrap:anywhere}
     .buka-workflows-outputGroupCount{color:var(--dsw-alias-label-tertiary);font-family:var(--ds-font-family-code);font-size:var(--buka-text-code, 11px);margin-left:auto}
-    .buka-workflows-asset{display:flex;align-items:flex-start;gap:var(--buka-space-3, 12px);flex-wrap:wrap;padding:var(--buka-space-3, 12px) var(--buka-space-3, 12px);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);border:0.5px solid var(--dsw-alias-border-l2);font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px)}
-    .buka-workflows-assetMain{display:flex;flex-direction:column;gap:3px;min-width:180px;flex:1 1 auto}
+    .buka-workflows-asset{display:flex;align-items:flex-start;gap:var(--buka-space-3, 12px);flex-wrap:wrap;min-width:0;max-width:100%;padding:var(--buka-space-3, 12px) var(--buka-space-3, 12px);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);border:0.5px solid var(--dsw-alias-border-l2);font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px)}
+    .buka-workflows-assetMain{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 220px}
     .buka-workflows-assetActions{display:flex;align-items:center;gap:var(--buka-space-3, 12px);flex-wrap:wrap;flex:none}
     .buka-workflows-attachmentList{display:flex;flex-direction:column;gap:var(--buka-space-2, 8px);margin:0;padding:0;list-style:none}
     .buka-workflows-attachment{display:flex;align-items:center;gap:var(--buka-space-2, 8px);flex-wrap:wrap;padding:var(--buka-space-2, 8px) var(--buka-space-3, 12px);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2);border:0.5px solid var(--dsw-alias-border-l2);font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px)}
@@ -10576,9 +10621,9 @@ window.__ModuleLoader__.load({
     .buka-workflows-avatar{box-sizing:border-box;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;border:1px solid transparent;line-height:1;user-select:none}
     .buka-workflows-avatarMissing{background:var(--dsw-alias-fill-secondary);border-color:var(--dsw-alias-border-secondary);color:var(--dsw-alias-label-tertiary);font-weight:600}
     .buka-workflows-avatarHuman{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 40%,transparent)}
-    .buka-workflows-drawer.buka-workflows-drawer{position:fixed;inset-block:0;right:0;left:auto;width:min(720px,100vw);max-width:none;max-height:none;height:auto;margin:0;padding:0;gap:0;border-radius:0;border-left:0.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);box-shadow:-12px 0 32px rgb(0 0 0 / 18%);display:flex;flex-direction:column;overflow:hidden;animation:buka-workflows-drawer-in 160ms ease-out}
-    .buka-workflows-inspector.buka-workflows-inspector{width:min(640px,100vw)}
-    .buka-workflows-nodeTasks.buka-workflows-nodeTasks{width:min(480px,100vw)}
+    .buka-workflows-drawer.buka-workflows-drawer{position:fixed;inset-block:0;right:0;left:auto;width:min(80vw, 1120px);max-width:none;max-height:none;height:auto;margin:0;padding:0;gap:0;border-radius:0;border-left:0.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);box-shadow:-12px 0 32px rgb(0 0 0 / 18%);display:flex;flex-direction:column;overflow:hidden;animation:buka-workflows-drawer-in 160ms ease-out}
+    .buka-workflows-inspector.buka-workflows-inspector{width:min(76vw, 1040px)}
+    .buka-workflows-nodeTasks.buka-workflows-nodeTasks{width:min(60vw, 720px)}
     @keyframes buka-workflows-drawer-in{from{transform:translateX(16px);opacity:0}to{transform:translateX(0);opacity:1}}
     @media (prefers-reduced-motion:reduce){.buka-workflows-drawer.buka-workflows-drawer{animation:none}}
     @media (width<=767px){.buka-workflows-drawer.buka-workflows-drawer{width:100vw}}
@@ -10619,7 +10664,6 @@ window.__ModuleLoader__.load({
     .buka-workflows-types{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:var(--buka-space-3, 12px)}
     .buka-workflows-typesList{max-height:30vh}
     .buka-workflows-overviewCard{padding:var(--buka-space-3, 12px) var(--buka-space-3, 12px)}
-    .buka-workflows-valueRow{flex-direction:column;gap:2px}
     }
     .buka-workflows-unavailableNotice{display:flex;flex-direction:column;gap:var(--buka-space-1, 4px);margin:0 0 var(--buka-space-3, 12px);padding:var(--buka-space-3, 12px) var(--buka-space-3, 12px);border-radius:var(--dsw-radius-md);border:0.5px solid var(--dsw-alias-border-warning);background:var(--dsw-alias-fill-warning);color:var(--dsw-alias-label-primary)}
     .buka-workflows-unavailableTitle{font-size:var(--buka-text-body, 13px);line-height:var(--buka-line-18, 18px)}

@@ -345,7 +345,7 @@ export function registerWorkflowTools(deps: WorkflowToolDeps): void {
     defineTool({
       name: 'workflow_job_start',
       description:
-        "Start the workflow job of this session's job mode. This session may start exactly one job, and only while in job mode: enter it by making /job the first message of a new session, then pick the workflow with workflow_job_options. Pass that workflow's id and a `content` object matching the start node JSON Schema listed for it; omit `content` when it has no fields. If the input or initialization fails, a failed job and a failed start task are kept as a trace and the error names the job. The job runs on the board; the final report is delivered back into this conversation and you confirm it with workflow_task_complete.",
+        "Start the workflow job of this session's job mode. This session may start exactly one job, and only while in job mode: enter it by making /job the first message of a new session, then pick the workflow with workflow_job_options. Pass that workflow's id and a `content` object matching the start node JSON Schema listed for it; omit `content` when it has no fields. Optionally pass a short human-readable `title` so the job is easy to recognise on the board and in the list. If the input or initialization fails, a failed job and a failed start task are kept as a trace and the error names the job. The job runs on the board; the final report is delivered back into this conversation and you confirm it with workflow_task_complete.",
       parameters: {
         workflowId: {
           type: 'string',
@@ -356,6 +356,11 @@ export function registerWorkflowTools(deps: WorkflowToolDeps): void {
           type: 'json',
           description:
             'Workflow input matching the start node JSON Schema listed by workflow_job_options; omit for no input.',
+        },
+        title: {
+          type: 'string',
+          description:
+            'Optional short human-readable job title (at most 120 characters), e.g. "Release v2.3 to production". Omit to fall back to an input summary.',
         },
         delivery: {
           type: 'json',
@@ -405,13 +410,14 @@ export function registerWorkflowTools(deps: WorkflowToolDeps): void {
           workflowId,
           content: (args.content ?? {}) as JsonValue,
           sessionId,
+          title: typeof args.title === 'string' ? args.title : undefined,
           delivery: args.delivery as DeliveryRule | undefined,
         })
         return {
           jobId: job.id,
           seq: job.seq,
           workflowName: job.workflowName,
-          message: `已创建作业 #${job.seq}「${job.workflowName}」，任务已进入看板调度。作业结束后最终报告会回到本会话，调用 workflow_task_complete 确认收到。`,
+          message: `已创建作业 #${job.seq}${job.title === undefined ? `「${job.workflowName}」` : `「${job.title}」`}，任务已进入看板调度。作业结束后最终报告会回到本会话，调用 workflow_task_complete 确认收到。`,
         }
       },
     }),
@@ -454,7 +460,7 @@ function defineJobStatusTool(ready: () => Promise<WorkflowEngine>) {
           counts.set(status, (counts.get(status) ?? 0) + 1)
         }
         return text(
-          `作业 #${String(job.seq)}「${String(job.workflowName)}」状态 ${String(job.status)}\n任务：${[...counts].map(([status, count]) => `${status}=${count}`).join(' ') || '（无）'}`,
+          `作业 #${String(job.seq)}${typeof job.title === 'string' && job.title !== '' ? `「${job.title}」` : `「${String(job.workflowName)}」`}状态 ${String(job.status)}\n任务：${[...counts].map(([status, count]) => `${status}=${count}`).join(' ') || '（无）'}`,
         )
       },
     },

@@ -5,9 +5,9 @@
  * 或交给一个助理代收。
  */
 
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import React from 'react'
-
+import { JOB_TITLE_MAX_LENGTH } from '../../domain/title.ts'
 import { ClientModal, h } from '../element.ts'
 import { currentDefinition, workerIdentity, workerIdentityText } from '../model.ts'
 import type { AppContext } from '../page-context.ts'
@@ -30,6 +30,27 @@ export function renderNewJobDialog(page: AppContext): React.ReactElement {
     (assistant) =>
       (typeof assistant.id === 'string' && assistant.id !== '') ||
       (typeof assistant.name === 'string' && assistant.name !== ''),
+  )
+
+  const titleSection = h(
+    'div',
+    { key: 'title', className: 'buka-workflows-field' },
+    h(
+      'label',
+      { className: 'buka-workflows-fieldLabel', htmlFor: 'buka-workflows-newjob-title' },
+      t('newJobTitleLabel'),
+    ),
+    h(Input, {
+      id: 'buka-workflows-newjob-title',
+      type: 'text',
+      value: dialog.title,
+      maxLength: JOB_TITLE_MAX_LENGTH,
+      placeholder: t('newJobTitlePlaceholder'),
+      className: 'buka-workflows-input',
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+        actions.setNewJobTitle(event.target.value),
+    }),
+    h('p', { className: 'buka-workflows-fieldHint' }, t('newJobTitleHint')),
   )
 
   const contentSection = h(
@@ -85,6 +106,7 @@ export function renderNewJobDialog(page: AppContext): React.ReactElement {
 
   const body: React.ReactNode[] = [
     h('p', { key: 'hint', className: 'buka-workflows-hint' }, t('newJobHint')),
+    titleSection,
     contentSection,
     deliverySection,
     dialog.error === null

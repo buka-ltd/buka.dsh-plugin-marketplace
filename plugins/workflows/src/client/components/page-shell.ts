@@ -44,9 +44,12 @@ function pageHeading(page: AppContext): { title: string; subtitle: string } {
   }
   const job = state.job.data?.job
   const version = typeof job?.workflowVersion === 'number' ? ` · v${job.workflowVersion}` : ''
+  const seq = typeof job?.seq === 'number' ? fill(t, 'jobSeq', { seq: job.seq }) : ''
+  const title = typeof job?.title === 'string' ? job.title.trim() : ''
+  const workflow = `${job?.workflowName ?? ''}${version}`
   return {
-    title: typeof job?.seq === 'number' ? fill(t, 'jobSeq', { seq: job.seq }) : t('jobTitle'),
-    subtitle: `${job?.workflowName ?? ''}${version}`,
+    title: title !== '' ? title : seq !== '' ? seq : t('jobTitle'),
+    subtitle: title === '' ? workflow : [seq, workflow].filter((part) => part !== '').join(' · '),
   }
 }
 

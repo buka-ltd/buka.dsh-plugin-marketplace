@@ -727,6 +727,70 @@ function taskAt(store, jobId, position) {
 // 作业创建与调度
 // ---------------------------------------------------------------------------
 
+test('engine: an optional job title is trimmed and projected to list and detail', async () => {
+  const env = await setup(simpleDevDefinition())
+  try {
+    const job = await env.engine.createJobFromHuman({
+      workflowId: env.workflowId,
+      content: { requirement: '登录页需求' },
+      title: '  登录页\n改版  ',
+    })
+    assert.equal(job.title, '登录页 改版')
+
+    const detail = await env.engine.jobDetail(job.id)
+    assert.equal(detail.job.title, '登录页 改版')
+
+    const summaries = await env.engine.listJobSummaries(env.workflowId)
+    assert.equal(summaries.find((item) => item.id === job.id).title, '登录页 改版')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('engine: a blank title is omitted and an overlong title is rejected', async () => {
+  const env = await setup(simpleDevDefinition())
+  try {
+    const blank = await env.engine.createJobFromHuman({
+      workflowId: env.workflowId,
+      content: { requirement: '没有标题' },
+      title: '   ',
+    })
+    assert.equal(blank.title, undefined)
+
+    await assert.rejects(
+      () =>
+        env.engine.createJobFromHuman({
+          workflowId: env.workflowId,
+          content: { requirement: '标题太长' },
+          title: 'x'.repeat(121),
+        }),
+      (error) => error.code === 'invalid-title',
+    )
+    assert.equal(env.store.listJobs(env.workflowId).length, 1, 'the rejected start creates no job')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('engine: a scratch restart keeps the source job title', async () => {
+  const env = await setup(assistantDefinition())
+  try {
+    const source = await env.engine.createJobFromHuman({
+      workflowId: env.workflowId,
+      content: {},
+      title: '重来一次',
+    })
+    await waitFor(() => env.workers.dispatched.length === 1)
+    env.workers.dispatched[0].handle.endTurn()
+    await waitFor(() => env.store.getJob(source.id).status === 'failed')
+
+    const outcome = await env.engine.restartJob(source.id, 'scratch')
+    assert.equal(outcome.job.title, '重来一次')
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('engine: the start task id can be used as a storageDomain record key', async () => {
   const env = await setup(simpleDevDefinition())
   try {

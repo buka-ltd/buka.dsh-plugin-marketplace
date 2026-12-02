@@ -40,6 +40,7 @@ import {
   isOpenTaskStatus,
   isTerminalJobStatus,
 } from '../domain/status.ts'
+import { readJobTitle } from '../domain/title.ts'
 import type {
   AttachmentRecord,
   AttemptRecord,
@@ -578,12 +579,13 @@ export class WorkflowEngine {
   /**
    * 页面人启动作业：发起人填的任务内容就是启动任务的内容，启动任务即刻完成。
    *
-   * @param input 工作流、任务内容与交回方式
+   * @param input 工作流、任务内容、可选标题与交回方式
    * @returns 新作业
    */
   async createJobFromHuman(input: {
     readonly workflowId: string
     readonly content: JsonValue
+    readonly title?: unknown
     readonly delivery?: DeliveryRule | undefined
   }): Promise<JobRecord> {
     const { workflow, definition } = this.requireStartableWorkflow(input.workflowId)
@@ -596,6 +598,7 @@ export class WorkflowEngine {
       workers,
       starter: { kind: 'human' },
       content: input.content,
+      title: this.resolveJobTitle(input.title),
       delivery: this.resolveDelivery(definition, input.delivery, { kind: 'human' }, workers),
     })
   }
@@ -603,13 +606,14 @@ export class WorkflowEngine {
   /**
    * 会话启动作业：发起人会话给出任务内容，启动任务即刻完成。
    *
-   * @param input 工作流、任务内容、发起人会话与交回方式
+   * @param input 工作流、任务内容、发起人会话、可选标题与交回方式
    * @returns 新作业
    */
   async createJobFromSession(input: {
     readonly workflowId: string
     readonly content: JsonValue
     readonly sessionId: string
+    readonly title?: unknown
     readonly delivery?: DeliveryRule | undefined
   }): Promise<JobRecord> {
     const { workflow, definition } = this.requireStartableWorkflow(input.workflowId)
@@ -623,6 +627,7 @@ export class WorkflowEngine {
       workers,
       starter,
       content: input.content,
+      title: this.resolveJobTitle(input.title),
       delivery: this.resolveDelivery(definition, input.delivery, starter, workers),
     })
   }
@@ -690,6 +695,7 @@ export class WorkflowEngine {
     readonly workers: ReadonlyMap<string, WorkerInfo>
     readonly starter: Starter
     readonly content: JsonValue
+    readonly title?: string | undefined
     readonly delivery: DeliveryRule
     /** 从头开始重启时指向来源作业。 */
     readonly restartedFrom?: string | undefined
@@ -700,6 +706,7 @@ export class WorkflowEngine {
       definition,
       starter,
       content: input.content,
+      title: input.title,
       delivery: input.delivery,
       ...(input.restartedFrom === undefined ? {} : { restartedFrom: input.restartedFrom }),
     })
@@ -842,6 +849,18 @@ export class WorkflowEngine {
     }
   }
 
+  /**
+   * 读取并校验可选的作业标题。
+   *
+   * @param value 请求体或工具参数里的原始标题
+   * @returns 规范化后的标题；留空时是 undefined
+   */
+  private resolveJobTitle(value: unknown): string | undefined {
+    const { title, problem } = readJobTitle(value)
+    if (problem !== null) throw new WorkflowError('invalid-title', problem)
+    return title
+  }
+
   /** 校验交回方式：被点名的助理必须存在且是智能体（不看任何标记）。 */
   private resolveDelivery(
     _definition: WorkflowDefinition,
@@ -910,6 +929,7 @@ export class WorkflowEngine {
     readonly definition: WorkflowDefinition
     readonly starter: Starter
     readonly content: JsonValue
+    readonly title?: string | undefined
     readonly delivery: DeliveryRule
     readonly restartedFrom?: string | undefined
   }): Promise<JobRecord> {
@@ -924,6 +944,7 @@ export class WorkflowEngine {
       workflowVersion: version,
       workflowName: input.definition.name,
       workflowDescription: input.definition.description ?? '',
+      ...(input.title === undefined ? {} : { title: input.title }),
       definition: input.definition,
       status: 'running',
       starter: input.starter,
@@ -970,6 +991,7 @@ export class WorkflowEngine {
         workflowId: job.workflowId,
         workflowName: job.workflowName,
         workflowVersion: job.workflowVersion,
+        ...(job.title === undefined ? {} : { title: job.title }),
         starter: job.starter,
         input: job.input,
         delivery: deliveryView(job.delivery, workers),
@@ -1086,7 +1108,7 @@ export class WorkflowEngine {
           jobSeq: job.seq,
           workflowId: job.workflowId,
           workflowName: job.workflowName,
-          jobName: job.workflowName,
+          jobName: job.title ?? job.workflowName,
         })
       } else {
         finishedJobs += 1
@@ -2029,6 +2051,7 @@ export class WorkflowEngine {
       workers,
       starter: { kind: 'human' },
       content: source.input,
+      title: source.title,
       delivery,
       restartedFrom: source.id,
     })
