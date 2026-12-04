@@ -40,7 +40,7 @@ import {
   isOpenTaskStatus,
   isTerminalJobStatus,
 } from '../domain/status.ts'
-import { readJobTitle } from '../domain/title.ts'
+import { readJobTitle, taskSessionTitle } from '../domain/title.ts'
 import type {
   AttachmentRecord,
   AttemptRecord,
@@ -153,6 +153,8 @@ type Launch =
       readonly taskId: string
       readonly attemptId: string
       readonly worker: string
+      /** 新会话的标题：作业名 · 任务类型名。 */
+      readonly title: string
       readonly prompt: string
       /**
        * 任务类型的定义：以用户身份提示投递。助理任务、plan 模式与没有定义的
@@ -2581,6 +2583,7 @@ export class WorkflowEngine {
       taskId: task.id,
       attemptId: attempt.id,
       worker: storedExecutorRef(task.assignee) ?? '',
+      title: taskSessionTitle(job, task, taskType),
       prompt,
       // v9 起定义（或整份任务内容）作为用户消息投递，plan 模式也只是会话模式。
       // v8 及更早的 plan 快照沿用旧投递：完整提示词一条 followup，不拆用户消息。
@@ -2621,6 +2624,7 @@ export class WorkflowEngine {
       taskId: task.id,
       attemptId: attempt.id,
       worker: assistantName,
+      title: taskSessionTitle(job, task, taskType),
       prompt,
       // 助理任务保持原样：一条完整提示词，不拆用户消息。
       userPrompt: null,
@@ -2722,7 +2726,9 @@ export class WorkflowEngine {
         // 用户消息（渲染后的定义或整份任务内容）；v8 快照没有定义时省略，
         // workers 退化成单条 followup。
         ...(launch.userPrompt === null ? {} : { userPrompt: launch.userPrompt }),
-        title: `工作流任务 ${task.id}`,
+        // 会话标题在认领任务时算好：作业名（标题，没有时工作流名 + 序号）加
+        // 任务类型名，侧边栏里能直接认出这条会话属于哪个作业的哪类任务。
+        title: launch.title,
         agentPreset,
         approval: 'ask',
         planMode: launch.planMode,

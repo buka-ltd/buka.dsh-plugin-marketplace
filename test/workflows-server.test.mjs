@@ -19,6 +19,7 @@ import {
   visibleAttachmentsForTask,
 } from '../plugins/workflows/src/attachments/index.ts'
 import { START_TASK_ID, startTaskId } from '../plugins/workflows/src/domain/ids.ts'
+import { taskSessionTitle } from '../plugins/workflows/src/domain/title.ts'
 import { WorkflowEngine } from '../plugins/workflows/src/engine/engine.ts'
 import { registerWorkflowRoutes } from '../plugins/workflows/src/routes/index.ts'
 import { WorkflowStore } from '../plugins/workflows/src/store/index.ts'
@@ -727,6 +728,27 @@ function taskAt(store, jobId, position) {
 // 作业创建与调度
 // ---------------------------------------------------------------------------
 
+test('domain: task session titles prefer the job title and fall back to the workflow name', () => {
+  const job = { seq: 3, workflowName: '简单研发', title: '登录页改版' }
+  const task = { id: 'task-abc', type: 'dev.implement' }
+  assert.equal(taskSessionTitle(job, task, { label: '开发' }), '登录页改版 · 开发')
+  assert.equal(
+    taskSessionTitle({ ...job, title: undefined }, task, { label: '开发' }),
+    '简单研发 #3 · 开发',
+    'untitled jobs use the workflow name plus the job number',
+  )
+  assert.equal(
+    taskSessionTitle({ ...job, title: '   ', workflowName: ' 简单研发 ' }, task, { label: '  ' }),
+    '简单研发 #3 · dev.implement',
+    'blank title and label fall back to the compact forms',
+  )
+  assert.equal(
+    taskSessionTitle({ ...job, title: undefined, workflowName: '' }, task, undefined),
+    '作业 #3 · dev.implement',
+    'a missing workflow name still names the job by number',
+  )
+})
+
 test('engine: an optional job title is trimmed and projected to list and detail', async () => {
   const env = await setup(simpleDevDefinition())
   try {
@@ -767,6 +789,33 @@ test('engine: a blank title is omitted and an overlong title is rejected', async
       (error) => error.code === 'invalid-title',
     )
     assert.equal(env.store.listJobs(env.workflowId).length, 1, 'the rejected start creates no job')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('engine: a job-created session is titled with the job name and task type name', async () => {
+  const env = await setup(simpleDevDefinition())
+  try {
+    const titled = await env.engine.createJobFromHuman({
+      workflowId: env.workflowId,
+      content: { requirement: '带标题' },
+      title: '登录页改版',
+    })
+    await waitFor(() => env.workers.dispatched.length === 1)
+    assert.equal(env.workers.dispatched[0].request.title, '登录页改版 · 开发')
+
+    const untitled = await env.engine.createJobFromHuman({
+      workflowId: env.workflowId,
+      content: { requirement: '没有标题' },
+    })
+    await waitFor(() => env.workers.dispatched.length === 2)
+    assert.equal(
+      env.workers.dispatched[1].request.title,
+      `简单研发 #${String(untitled.seq)} · 开发`,
+      'untitled jobs fall back to the workflow name plus the job number',
+    )
+    assert.ok(titled.seq < untitled.seq, 'job numbers increase inside one workflow')
   } finally {
     await env.cleanup()
   }
@@ -2263,6 +2312,7 @@ test('engine: a named assistant takes a human task and completes it with an acti
     await waitFor(() => env.workers.dispatched.length === 1)
     const dispatch = env.workers.dispatched[0]
     assert.equal(dispatch.request.worker, '沟通助理')
+    assert.equal(dispatch.request.title, `发布审批 #${String(job.seq)} · 批准发布`)
     const approve = taskAt(env.store, job.id, 'approve')
     assert.equal(approve.status, 'running')
     assert.equal(approve.claimant.kind, 'assistant')

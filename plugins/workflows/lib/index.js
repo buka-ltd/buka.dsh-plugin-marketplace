@@ -3668,6 +3668,28 @@ function readJobTitle(value) {
 		problem: null
 	};
 }
+/**
+* 执行者会话标题：`<作业名> · <任务类型名>`。
+*
+* 作业名优先用人工填的标题；没有标题时退回「工作流名 + 作业编号」，因为作业
+* 编号只在所属工作流内唯一，跨工作流要靠工作流名区分。任务类型名缺失时退回
+* 任务类型 id，再退回任务 id。
+*
+* 执行者会话的第一条消息来源是 `workflow_worker`，DSH 的自动标题只看用户消息，
+* 所以这类会话必须由引擎显式命名，否则侧边栏一直显示「未命名」。
+*
+* @param job 作业
+* @param task 任务
+* @param taskType 任务类型；结束任务用内建契约
+* @returns 会话标题
+*/
+function taskSessionTitle(job, task, taskType) {
+	const title = job.title?.trim() ?? "";
+	const workflowName = job.workflowName.trim();
+	const jobName = title !== "" ? title : workflowName !== "" ? `${workflowName} #${String(job.seq)}` : `作业 #${String(job.seq)}`;
+	const label = taskType?.label.trim() ?? "";
+	return `${jobName} · ${label !== "" ? label : task.type.trim() !== "" ? task.type : task.id}`;
+}
 // .build/workflows/engine/prompt.js
 /**
 * 任务执行提示组装。
@@ -6398,6 +6420,7 @@ var WorkflowEngine = class {
 			taskId: task.id,
 			attemptId: attempt.id,
 			worker: storedExecutorRef(task.assignee) ?? "",
+			title: taskSessionTitle(job, task, taskType),
 			prompt,
 			userPrompt: job.definition.version < 9 && planMode ? null : sections.userPrompt,
 			planMode,
@@ -6433,6 +6456,7 @@ var WorkflowEngine = class {
 			taskId: task.id,
 			attemptId: attempt.id,
 			worker: assistantName,
+			title: taskSessionTitle(job, task, taskType),
 			prompt,
 			userPrompt: null,
 			planMode: false,
@@ -6520,7 +6544,7 @@ var WorkflowEngine = class {
 				worker: launch.worker,
 				prompt: launch.prompt,
 				...launch.userPrompt === null ? {} : { userPrompt: launch.userPrompt },
-				title: `工作流任务 ${task.id}`,
+				title: launch.title,
 				agentPreset,
 				approval: "ask",
 				planMode: launch.planMode,
@@ -19516,10 +19540,12 @@ var WorkerSessionService = class {
 	*
 	* 执行者会话的第一条用户消息来源是 `workflow_worker`，而 DSH 的自动标题只看
 	* `source.kind === 'user'` 的消息，所以这类会话不会自己长出标题：侧边栏与
-	* 会话列表里一直显示「未命名」。工作流进入节点时会把「运行目标 · 执行者」
-	* 作为 `title` 传进来，这里用 `sessionTitle.rename()` 写一条显式标题。
+	* 会话列表里一直显示「未命名」。引擎把「作业名 · 任务类型名」算好作为
+	* `title` 传给 `dispatchSession()`，这里用 `sessionTitle.rename()` 写一条
+	* 显式标题。
 	*
-	* 续接已有会话时只在还没有标题的情况下补写，不覆盖用户手动改过的名字。
+	* 只在会话还没有标题时写：不覆盖用户手动改过的名字。重启恢复走
+	* `openSession()` 时不带 `title`，旧会话保留原来的名字。
 	*
 	*/
 	#titleSession(agent, title) {

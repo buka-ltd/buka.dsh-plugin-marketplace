@@ -259,10 +259,12 @@ export class WorkerSessionService {
    *
    * 执行者会话的第一条用户消息来源是 `workflow_worker`，而 DSH 的自动标题只看
    * `source.kind === 'user'` 的消息，所以这类会话不会自己长出标题：侧边栏与
-   * 会话列表里一直显示「未命名」。工作流进入节点时会把「运行目标 · 执行者」
-   * 作为 `title` 传进来，这里用 `sessionTitle.rename()` 写一条显式标题。
+   * 会话列表里一直显示「未命名」。引擎把「作业名 · 任务类型名」算好作为
+   * `title` 传给 `dispatchSession()`，这里用 `sessionTitle.rename()` 写一条
+   * 显式标题。
    *
-   * 续接已有会话时只在还没有标题的情况下补写，不覆盖用户手动改过的名字。
+   * 只在会话还没有标题时写：不覆盖用户手动改过的名字。重启恢复走
+   * `openSession()` 时不带 `title`，旧会话保留原来的名字。
    *
    */
   #titleSession(agent: LiveAgent, title: unknown): void {
@@ -438,8 +440,8 @@ export class WorkerSessionService {
 
     const agent = handle.agent
     await this.#assertVisibleAgent(agent, handle)
-    // 续接的老会话可能还没有标题（早期版本没命名）；顺手补一次，已有的标题
-    // 不覆盖，避免把用户手动改的名字改回去。
+    // 调用方带了 title 时给没有标题的老会话补一次；已有标题不覆盖，避免把
+    // 用户手动改的名字改回去（引擎的重启恢复不带 title，保留原名字）。
     this.#titleSession(agent, request.title)
     // 审批默认按部署策略（省略 / 'ask'）；只有显式 'never' 时才强制拒绝需要审批
     // 的操作，让执行者节点的工作落在执行者目录内。
