@@ -95,11 +95,11 @@ DSH 的 skill 提供方（`@deepseek-ai/dsh-skill-filesystem`）会扫描几个�
 
 展开一个可用的收藏后，每个 skill / 目录右侧固定三个入口：
 
-| 入口         | 行为                                                                                          |
-| ------------ | --------------------------------------------------------------------------------------------- |
-| 全局安装     | 装到 `~/.agents/skills`；两个全局根里已有同名 skill 时变成禁用的「全局已安装」                |
+| 入口         | 行为                                                                                              |
+| ------------ | ------------------------------------------------------------------------------------------------- |
+| 全局安装     | 装到 `~/.agents/skills`；两个全局根里已有同名 skill 时变成禁用的「全局已安装」                    |
 | 安装到执行者 | 选择框列出智能体（`ctx.workflowWorkers`），装进 `<执行者目录>/.agents/skills` 与 `.claude/skills` |
-| 安装到工作区 | 选择框列出已注册工作区（`ctx.workspaceRegistry`），装进 `<工作区路径>/.agents/skills`         |
+| 安装到工作区 | 选择框列出已注册工作区（`ctx.workspaceRegistry`），装进 `<工作区路径>/.agents/skills`             |
 
 Host 侧的约束：
 
@@ -162,7 +162,7 @@ export function apply(ctx) {
 
 | 文件                                           | 作用                                                                                                   |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `src/index.ts`                                 | Host 入口：装配路由、工具与 `ctx.skillCatalog`；安装 / 卸载 / 检查 / 更新共用一条串行队列                |
+| `src/index.ts`                                 | Host 入口：装配路由、工具与 `ctx.skillCatalog`；安装 / 卸载 / 检查 / 更新共用一条串行队列              |
 | `src/service.ts`                               | 对外服务：`listRepositories()` / `listSkills()` / `checkSkills()` / `updateSkills()`                   |
 | `src/skill-install.ts`                         | 安装流程：收藏来源校验、目标解析、`installSkills` 调用与结果核对                                       |
 | `src/skill-update.ts`                          | 检查 / 更新：状态合成、`skills check` / `skills update` CLI 调用、跳过`modified` 与旧 marketplace 来源 |

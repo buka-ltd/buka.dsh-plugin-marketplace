@@ -88,7 +88,7 @@ Windows / Linux 的完成 / 等待 / 计划三列是**没选**「你干嘛~哎�
 | `cordis.patch.yml`                               | bundle 层唯一的一行：把自己作为 `sound-buka-bell` 插入组成                                                                                                 |
 | `src/index.ts`                                   | Host 入口：导出 `name` / `inject` / `Config` / `apply`，装配监听、播放器与试听路由；只做装配                                                               |
 | `src/sounds.ts`                                  | 零依赖的候选表与播放命令：macOS 系统声音清单、自带音频、四个默认值、各平台播放器、试听路由路径、`isPlayableSound` 校验；单测直接导入它                     |
-| `src/player.ts`、`src/watch.ts`、`src/routes.ts` | 播放器、四个时机的监听与 `POST /bell/preview` 试听路由                                                                                                |
+| `src/player.ts`、`src/watch.ts`、`src/routes.ts` | 播放器、四个时机的监听与 `POST /bell/preview` 试听路由                                                                                                     |
 | `src/client/index.ts`                            | 界面入口：在 设置 → 提示音 注册两级页面；只导出 `inject` / `apply`                                                                                         |
 | `src/client/**`                                  | 页面组件、词典、样式与试听请求；文案与逻辑从入口之外的模块导入                                                                                             |
 | `lib/index.js`                                   | 构建产物（ESM）：Host 一半的运行文件；由 `pnpm run build:code && pnpm run build:clients` 生成，不手改                                                      |
