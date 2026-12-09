@@ -479,14 +479,16 @@ const JOB_DETAIL = {
   },
   definition: {
     name: '研发交付',
+    // 新 Host 的作业详情带完整任务类型契约：作业视图只认这份钉住的快照。
     positions: DEFINITION.positions.map((position) => ({
       id: position.id,
       label: position.label,
       executor: position.executor,
+      taskTypes: position.taskTypes,
     })),
     channels: DEFINITION.channels,
-    start: { label: '开始' },
-    end: { label: '结束' },
+    start: { label: '开始', content: DEFINITION.start.content },
+    end: { label: '结束', content: DEFINITION.end.content },
   },
   tasks: [
     {
@@ -1669,25 +1671,25 @@ test('节点任务抽屉：岗位身份、任务数与任务卡', async () => {
 
 test('只读值：没有任务内容契约时按字段逐行展示，不铺原始 JSON', async () => {
   const client = await loadClient()
-  const definition = {
-    ...DEFINITION,
-    positions: DEFINITION.positions.map((position) =>
-      position.id === 'dev'
-        ? {
-            ...position,
-            taskTypes: position.taskTypes.map((type) => ({ ...type, content: undefined })),
-          }
-        : position,
-    ),
+  // 任务类型契约来自作业快照：把快照里 dev.implement 的内容 schema 去掉。
+  const job = {
+    ...JOB_DETAIL,
+    definition: {
+      ...JOB_DETAIL.definition,
+      positions: JOB_DETAIL.definition.positions.map((position) =>
+        position.id === 'dev'
+          ? {
+              ...position,
+              taskTypes: position.taskTypes.map((type) => ({ ...type, content: undefined })),
+            }
+          : position,
+      ),
+    },
   }
   const { texts } = render(client, {
     route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'board' },
-    workflow: {
-      status: 'ready',
-      data: { ...WORKFLOW_DETAIL, workflow: { ...WORKFLOW_DETAIL.workflow, definition } },
-      error: null,
-    },
-    job: { status: 'ready', data: JOB_DETAIL, error: null },
+    workflow: { status: 'ready', data: WORKFLOW_DETAIL, error: null },
+    job: { status: 'ready', data: job, error: null },
     taskId: 'task-1',
     task: { status: 'ready', data: TASK_DETAIL.task, error: null },
   })
@@ -1828,31 +1830,31 @@ test('人任务：未认领也能直接提交，提交时自动认领（页面�
 
 test('人任务与执行者任务：只显示代办 / 待你办理 / 你在办理或执行者', async () => {
   const client = await loadClient()
-  const definition = {
-    ...DEFINITION,
-    positions: DEFINITION.positions.map((position) =>
-      position.id === 'approve'
-        ? {
-            ...position,
-            taskTypes: position.taskTypes.map((type) => {
-              const next = { ...type }
-              delete next.assistant
-              return next
-            }),
-          }
-        : position,
-    ),
-  }
-  const workflow = {
-    ...WORKFLOW_DETAIL,
-    workflow: { ...WORKFLOW_DETAIL.workflow, definition },
+  // 任务类型来自作业钉住的快照：去掉快照里 approve.release 点名的助理。
+  const job = {
+    ...JOB_DETAIL,
+    definition: {
+      ...JOB_DETAIL.definition,
+      positions: JOB_DETAIL.definition.positions.map((position) =>
+        position.id === 'approve'
+          ? {
+              ...position,
+              taskTypes: position.taskTypes.map((type) => {
+                const next = { ...type }
+                delete next.assistant
+                return next
+              }),
+            }
+          : position,
+      ),
+    },
   }
 
   // 人任务没有点名助理且已就绪：待你办理。
   let rendered = render(client, {
     route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'board' },
-    workflow: { status: 'ready', data: workflow, error: null },
-    job: { status: 'ready', data: JOB_DETAIL, error: null },
+    workflow: { status: 'ready', data: WORKFLOW_DETAIL, error: null },
+    job: { status: 'ready', data: job, error: null },
   })
   assert.match(rendered.texts.join(' '), /待你办理/u)
   assert.doesNotMatch(rendered.texts.join(' '), /承办者/u)
@@ -1864,8 +1866,8 @@ test('人任务与执行者任务：只显示代办 / 待你办理 / 你在办�
   }
   rendered = render(client, {
     route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'board' },
-    workflow: { status: 'ready', data: workflow, error: null },
-    job: { status: 'ready', data: JOB_DETAIL, error: null },
+    workflow: { status: 'ready', data: WORKFLOW_DETAIL, error: null },
+    job: { status: 'ready', data: job, error: null },
     taskId: 'task-3',
     task: { status: 'ready', data: humanTask, error: null },
   })
@@ -1875,8 +1877,8 @@ test('人任务与执行者任务：只显示代办 / 待你办理 / 你在办�
   // 执行者任务只显示执行者，不出现代办 / 承办者。
   rendered = render(client, {
     route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'board' },
-    workflow: { status: 'ready', data: workflow, error: null },
-    job: { status: 'ready', data: JOB_DETAIL, error: null },
+    workflow: { status: 'ready', data: WORKFLOW_DETAIL, error: null },
+    job: { status: 'ready', data: job, error: null },
     taskId: 'task-1',
     task: { status: 'ready', data: TASK_DETAIL.task, error: null },
   })
@@ -2222,4 +2224,312 @@ test('结构图：主流程线默认显示名称，悬浮强调连线并在鼠�
   )
   const longHovered = collect(renderEdges(longEdges, { key: longKey, x: 40, y: 40 }))
   assert.ok(longHovered.texts.includes(longLabel), '气泡显示完整通道名，不截断')
+})
+
+test('作业列表：原始配置 JSON 不当摘要展示，正常摘要照旧', async () => {
+  const client = await loadClient()
+  const workflow = {
+    ...WORKFLOW_DETAIL,
+    jobs: [
+      {
+        ...WORKFLOW_DETAIL.jobs[0],
+        id: 'job-json',
+        seq: 9,
+        inputSummary: '{"requirement":"实现登录页","acceptance":"可以登录"}',
+      },
+      { ...WORKFLOW_DETAIL.jobs[1], id: 'job-text', seq: 8, inputSummary: '修复导航' },
+      { ...WORKFLOW_DETAIL.jobs[1], id: 'job-blank', seq: 7, inputSummary: '   ' },
+    ],
+  }
+  const { texts } = render(client, {
+    route: { kind: 'workflow', workflowId: 'wf-1', tab: 'jobs' },
+    workflow: { status: 'ready', data: workflow, error: null },
+  })
+  const text = texts.join(' ')
+  assert.doesNotMatch(text, /"requirement"/u, 'the raw config JSON is not shown')
+  assert.doesNotMatch(text, /"acceptance"/u, 'the raw config JSON is not shown')
+  assert.match(text, /修复导航/u, 'plain text summaries still render')
+  assert.match(text, /job-blank/u, 'an empty summary falls back to the job id')
+})
+
+test('作业列表：活动任务 chip 在卡片按钮外，点击只开任务抽屉', async () => {
+  const client = await loadClient()
+  const workflow = {
+    ...WORKFLOW_DETAIL,
+    jobs: [
+      {
+        ...WORKFLOW_DETAIL.jobs[0],
+        activeTasks: [
+          {
+            id: 'task-1',
+            position: 'dev',
+            type: 'dev.implement',
+            typeLabel: '开发',
+            status: 'running',
+          },
+          {
+            id: 'task-2',
+            position: 'qa',
+            type: 'qa.verify',
+            typeLabel: '验证',
+            status: 'pending',
+          },
+        ],
+      },
+      WORKFLOW_DETAIL.jobs[1],
+    ],
+  }
+  const { tree } = render(client, {
+    route: { kind: 'workflow', workflowId: 'wf-1', tab: 'jobs' },
+    workflow: { status: 'ready', data: workflow, error: null },
+  })
+
+  const chips = findBy(
+    tree,
+    (node) =>
+      typeof node.props?.className === 'string' &&
+      node.props.className.split(/\s+/).includes('buka-workflows-cardChips'),
+  )
+  assert.ok(chips !== null, 'the active task chips render under the card')
+  const card = findBy(
+    tree,
+    (node) =>
+      node.type === 'button' &&
+      typeof node.props?.className === 'string' &&
+      node.props.className.split(/\s+/).includes('buka-workflows-card'),
+  )
+  assert.ok(card !== null, 'the card stays a button that opens the job')
+  assert.ok(!textOf(card).includes('开发'), 'chips are not nested inside the card button')
+
+  const chip = findBy(tree, (node) => node.type === 'button' && textOf(node) === '开发')
+  assert.ok(chip !== null, 'the chip uses the task type label')
+  assert.match(chip.props.title, /研发/u, 'the chip title carries the position')
+  assert.match(chip.props.title, /进行中/u, 'the chip title carries the status')
+
+  chip.props.onClick({})
+  assert.equal(harness.updates.length, 1)
+  const next = harness.updates[0]
+  assert.equal(next.route.kind, 'workflow', 'opening a task from the list keeps the route')
+  assert.equal(next.route.tab, 'jobs')
+  assert.equal(next.taskId, 'task-1')
+  assert.equal(next.taskJobId, 'job-1', 'the drawer remembers which job the task belongs to')
+})
+
+test('作业列表：分段进度短线按完成 / 进行中 / 排队点亮', async () => {
+  const client = await loadClient()
+  const workflow = {
+    ...WORKFLOW_DETAIL,
+    jobs: [
+      {
+        ...WORKFLOW_DETAIL.jobs[0],
+        id: 'job-progress',
+        seq: 9,
+        taskCounts: { completed: 2, running: 1 },
+      },
+      { ...WORKFLOW_DETAIL.jobs[1], id: 'job-empty', seq: 8, taskCounts: {} },
+    ],
+  }
+  const { classes } = render(client, {
+    route: { kind: 'workflow', workflowId: 'wf-1', tab: 'jobs' },
+    workflow: { status: 'ready', data: workflow, error: null },
+  })
+  assert.equal(
+    classes.filter((name) => name === 'buka-workflows-progressSegment').length,
+    3,
+    'one segment per task',
+  )
+  assert.equal(classes.filter((name) => name === 'is-done').length, 2)
+  assert.equal(classes.filter((name) => name === 'is-running').length, 1)
+  assert.equal(
+    classes.filter((name) => name === 'buka-workflows-cardProgress').length,
+    1,
+    'a job with no tasks has no progress segments',
+  )
+})
+
+test('任务抽屉：从作业列表打开时用 taskJobId 取数，任务类型来自作业快照', async () => {
+  const client = await loadClient()
+  const { tree, texts } = render(client, {
+    route: { kind: 'workflow', workflowId: 'wf-1', tab: 'jobs' },
+    workflow: { status: 'ready', data: WORKFLOW_DETAIL, error: null },
+    taskJobId: 'job-1',
+    job: { status: 'ready', data: JOB_DETAIL, error: null },
+    taskId: 'task-3',
+    task: {
+      status: 'ready',
+      data: { ...HUMAN_TASK_DETAIL.task, status: 'ready', claimant: null },
+      error: null,
+    },
+  })
+  assert.ok(drawerOf(tree) !== null, 'the task drawer opens without leaving the list page')
+  const text = texts.join(' ')
+  assert.match(text, /批准发布/u, 'the drawer renders the task')
+  assert.match(text, /代办: 沟通助理/u, 'human task types come from the loaded job snapshot')
+})
+
+test('作业快照隔离：结构图 / 看板 / 抽屉只认作业钉住的定义', async () => {
+  const client = await loadClient()
+  const ops = {
+    id: 'ops',
+    label: '运维',
+    executor: { kind: 'worker', name: '运维工程师' },
+    taskTypes: [{ id: 'ops.deploy', label: '部署' }],
+  }
+  const newerWorkflow = {
+    ...WORKFLOW_DETAIL,
+    workflow: {
+      ...WORKFLOW_DETAIL.workflow,
+      definition: { ...DEFINITION, positions: [...DEFINITION.positions, ops] },
+    },
+  }
+  // 作业快照里没有 ops 岗位；approve.release 也没点名助理（工作流后来改过）。
+  const job = {
+    ...JOB_DETAIL,
+    definition: {
+      ...JOB_DETAIL.definition,
+      positions: JOB_DETAIL.definition.positions.map((position) =>
+        position.id === 'approve'
+          ? {
+              ...position,
+              taskTypes: position.taskTypes.map((type) => {
+                const next = { ...type }
+                delete next.assistant
+                return next
+              }),
+            }
+          : position,
+      ),
+    },
+  }
+
+  const flow = render(client, {
+    route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'flow' },
+    workflow: { status: 'ready', data: newerWorkflow, error: null },
+    job: { status: 'ready', data: job, error: null },
+  })
+  assert.match(flow.texts.join(' '), /研发/u, 'flow nodes come from the job snapshot')
+  assert.doesNotMatch(flow.texts.join(' '), /运维/u, 'a newer workflow position never leaks in')
+
+  const board = render(client, {
+    route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'board' },
+    workflow: { status: 'ready', data: newerWorkflow, error: null },
+    job: { status: 'ready', data: job, error: null },
+  })
+  assert.match(board.texts.join(' '), /发布审批/u, 'board rows come from the job snapshot')
+  assert.doesNotMatch(board.texts.join(' '), /运维/u)
+
+  const drawer = render(client, {
+    route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'board' },
+    workflow: { status: 'ready', data: newerWorkflow, error: null },
+    job: { status: 'ready', data: job, error: null },
+    taskId: 'task-3',
+    task: {
+      status: 'ready',
+      data: { ...HUMAN_TASK_DETAIL.task, status: 'ready', claimant: null },
+      error: null,
+    },
+  })
+  const text = drawer.texts.join(' ')
+  assert.doesNotMatch(text, /运维/u, 'the drawer ignores newer workflow positions')
+  assert.match(text, /待你办理/u, 'task types come from the job snapshot, not the workflow')
+  assert.doesNotMatch(text, /代办/u, 'the workflow assistant is not mixed into the old job')
+})
+
+test('作业页：归档按钮二次确认后只 POST 一次并提示归档数量', async () => {
+  const client = await loadClient()
+  const requests = []
+  const originalFetch = globalThis.fetch
+  let archived = ['session-1', 'session-2']
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), body: init?.body })
+    return new Response(JSON.stringify({ ok: true, archived, skipped: [], failed: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  const archiveButton = (tree) =>
+    findBy(
+      tree,
+      (node) =>
+        typeof node.type === 'function' &&
+        node.type.name === 'ConfirmButton' &&
+        node.props?.label === '归档',
+    )
+  const page = (jobStatus) =>
+    render(client, {
+      route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'overview' },
+      workflow: { status: 'ready', data: WORKFLOW_DETAIL, error: null },
+      job: {
+        status: 'ready',
+        data: { ...JOB_DETAIL, job: { ...JOB_DETAIL.job, status: jobStatus } },
+        error: null,
+      },
+    })
+  try {
+    const completed = page('completed')
+    const button = archiveButton(completed.tree)
+    assert.ok(button !== null, 'the archive button renders in the job toolbar')
+    assert.equal(button.props.disabled, false, 'a finished job can be archived')
+    assert.match(
+      button.props.confirmText,
+      /会话/u,
+      'the confirmation explains sessions are archived',
+    )
+
+    button.props.onConfirm()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(requests.length, 1, 'archive posts exactly once')
+    assert.equal(requests[0].url, '/workflow/job/archive')
+    assert.deepEqual(JSON.parse(requests[0].body), { jobId: 'job-1' })
+    assert.equal(
+      harness.updates.at(-1)?.notice?.text,
+      '已归档 2 个会话',
+      'the toast reports how many sessions were archived',
+    )
+
+    archived = []
+    const empty = page('completed')
+    archiveButton(empty.tree).props.onConfirm()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(
+      harness.updates.at(-1)?.notice?.text,
+      '没有可归档的会话',
+      'archiving nothing has its own message',
+    )
+
+    const running = page('running')
+    assert.equal(
+      archiveButton(running.tree).props.disabled,
+      true,
+      'a running job cannot be archived',
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('人任务动作表单：文本字段用多行 textarea', async () => {
+  const client = await loadClient()
+  const { tree } = render(client, {
+    route: { kind: 'job', workflowId: 'wf-1', jobId: 'job-1', view: 'board' },
+    workflow: { status: 'ready', data: WORKFLOW_DETAIL, error: null },
+    job: { status: 'ready', data: JOB_DETAIL, error: null },
+    taskId: 'task-3',
+    task: {
+      status: 'ready',
+      data: { ...HUMAN_TASK_DETAIL.task, status: 'ready', claimant: null },
+      error: null,
+    },
+    taskForm: {
+      action: 'approve',
+      values: { approved: 'yes' },
+      text: '',
+      error: null,
+      submitting: false,
+    },
+  })
+  const note = findBy(tree, (node) => node.props?.id === 'buka-workflows-task-task-3-note')
+  assert.ok(note !== null, 'the note field renders')
+  assert.equal(note.type, 'textarea', 'string fields in the action form use a textarea')
+  assert.ok(Number(note.props.rows) >= 3, 'the textarea is at least three rows tall')
 })

@@ -13,11 +13,9 @@ import { fill } from '../i18n.ts'
 import {
   type BoardRow,
   boardRows,
-  currentDefinition,
-  currentJobDefinition,
   currentStarter,
+  jobPinnedDefinition,
   jobTasks,
-  mergedDefinition,
   starterText,
 } from '../model.ts'
 import type { AppContext } from '../page-context.ts'
@@ -40,7 +38,7 @@ export function renderBoard(page: AppContext): React.ReactElement {
   if (tasks.length === 0) {
     return renderEmpty(t('boardEmpty'), t('boardEmptyHint'))
   }
-  const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state))
+  const definition = jobPinnedDefinition(state)
   const rows = boardRows(definition, tasks, {
     engine: t('boardEngine'),
     starter: t('boardStarter'),

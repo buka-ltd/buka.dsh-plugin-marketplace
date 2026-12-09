@@ -178,6 +178,20 @@ export function renderPage(page: AppContext): React.ReactElement {
         disabled: state.busy === 'cancel-job' || jobStatus !== 'running',
       }),
     )
+    // 归档会把作业创建的全部会话收进归档区：跑着的作业不允许归档。
+    toolbar.push(
+      h(ConfirmButton, {
+        key: 'archive-job',
+        label: t('archiveJob'),
+        confirmLabel: t('archiveJobConfirmAction'),
+        cancelLabel: t('cancel'),
+        confirmText: t('archiveJobConfirm'),
+        onConfirm: () => void actions.archiveJob(),
+        // 作业详情还没加载（状态未知）或还在跑时不提供归档。
+        disabled:
+          state.busy === 'archive-job' || jobStatus === undefined || jobStatus === 'running',
+      }),
+    )
   }
   toolbar.push(
     h(

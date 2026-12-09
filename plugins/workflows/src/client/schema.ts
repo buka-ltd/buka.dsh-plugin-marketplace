@@ -135,6 +135,13 @@ export function renderSchemaFields(
     values: Record<string, string>
     onChange: (name: string, value: string) => void
     idPrefix: string
+    /**
+     * 单行文本也用 textarea。
+     *
+     * 人任务动作表单里的字段多是「处理意见 / 说明」，一行输入装不下；由调用方
+     * 显式打开，新建作业的结构化输入仍按字段名决定是否多行。
+     */
+    preferTextarea?: boolean
   },
 ): React.ReactElement[] {
   const { t } = page
@@ -160,6 +167,7 @@ function renderField(
     values: Record<string, string>
     onChange: (name: string, value: string) => void
     idPrefix: string
+    preferTextarea?: boolean
   },
 ): React.ReactElement {
   const { t } = page
@@ -213,11 +221,11 @@ function renderField(
       className: 'buka-workflows-input',
       onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChange(event.target.value),
     })
-  } else if (isMultilineField(field)) {
+  } else if (options.preferTextarea === true || isMultilineField(field)) {
     control = h('textarea', {
       id,
       className: 'buka-workflows-textarea',
-      rows: 3,
+      rows: options.preferTextarea === true ? 4 : 3,
       value,
       onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => onChange(event.target.value),
     })

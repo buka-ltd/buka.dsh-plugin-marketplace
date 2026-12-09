@@ -219,10 +219,21 @@ export function currentJobDefinition(state: PageState): WorkflowDefinition | nul
   if (detail === null) return null
   const definition = detail.definition
   if (!isRecord(definition)) return null
-  // 作业详情里的 definition 是精简版（岗位 + 通道 + 开始 / 结束）；岗位可能带
-  // `taskTypes`（新 Host）也可能不带（契约精简版）。这里保留原形状，由
-  // `findTaskType` 再合并工作流完整定义。
+  // 作业详情里的 definition 是作业创建时钉住的版本：岗位带完整任务类型契约，
+  // 客户端只按它渲染表单 / 结构图 / 看板，不混入工作流当前最新定义。
   return definition as WorkflowDefinition
+}
+
+/**
+ * 作业视图使用的定义：优先作业钉住的快照。
+ *
+ * @param state 页面状态
+ * @returns 作业定义；只有旧 Host 的作业详情缺定义时才回退到工作流定义
+ */
+export function jobPinnedDefinition(state: PageState): WorkflowDefinition | null {
+  // 旧 Host 的作业详情可能没有 definition：这是唯一的兜底场景，新 Host 一律
+  // 以作业快照为准，避免把工作流后来改过的岗位 / 任务类型混进历史作业。
+  return currentJobDefinition(state) ?? currentDefinition(state)
 }
 
 /** 把定义里的岗位归一化。 */
@@ -325,10 +336,13 @@ export function allTaskTypes(
 }
 
 /**
- * 找任务类型定义。作业详情精简版可能不含 `taskTypes`，此时回退到工作流完整定义。
+ * 找任务类型定义。
+ *
+ * 任务类型只认作业钉住的定义：工作流后来新增 / 修改的任务类型不能混进历史
+ * 作业。只有作业详情缺定义（旧 Host）时才回退到工作流定义。
  *
  * @param jobDefinition 作业详情里的定义
- * @param workflowDefinition 工作流完整定义（可选）
+ * @param workflowDefinition 工作流完整定义（仅在作业定义缺失时使用）
  * @param positionId 岗位 id
  * @param typeId 任务类型 id
  * @returns
@@ -339,14 +353,11 @@ export function findTaskType(
   positionId: unknown,
   typeId: unknown,
 ): TaskTypeDefinition | null {
-  for (const definition of [jobDefinition, workflowDefinition]) {
-    if (definition === null) continue
-    const position = positionsOf(definition).find((item) => item.id === positionId)
-    if (position === undefined) continue
-    const found = position.taskTypes.find((type) => type.id === typeId)
-    if (found !== undefined) return found
-  }
-  return null
+  const definition = jobDefinition ?? workflowDefinition
+  if (definition === null) return null
+  const position = positionsOf(definition).find((item) => item.id === positionId)
+  if (position === undefined) return null
+  return position.taskTypes.find((type) => type.id === typeId) ?? null
 }
 
 /** 任务是否属于「人岗位」。 */
@@ -592,9 +603,9 @@ export function taskAssistantId(state: PageState, task: TaskActorInput): string 
   return typeof assistant === 'string' && assistant.trim() !== '' ? assistant.trim() : null
 }
 
-/** 岗位主体（当前作业定义 + 工作流定义合并后）。 */
+/** 岗位主体（作业钉住的定义）。 */
 function positionExecutorOf(state: PageState, positionId: string): Executor | null {
-  const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state))
+  const definition = jobPinnedDefinition(state)
   return positionsOf(definition).find((position) => position.id === positionId)?.executor ?? null
 }
 
@@ -644,50 +655,6 @@ export function resultSummary(task: TaskDetail | null): string {
 }
 
 /**
- * 作业详情里的 `definition` 与工作流定义合并（作业精简版缺 taskTypes 时回退）。
- *
- * @param jobDefinition
- * @param workflowDefinition
- * @returns
- */
-export function mergedDefinition(
-  jobDefinition: WorkflowDefinition | null,
-  workflowDefinition: WorkflowDefinition | null,
-): WorkflowDefinition | null {
-  if (jobDefinition === null) return workflowDefinition
-  if (workflowDefinition === null) return jobDefinition
-  const byId = new Map(positionsOf(jobDefinition).map((position) => [position.id, position]))
-  const merged: PositionDefinition[] = positionsOf(workflowDefinition).map((position) => {
-    const fromJob = byId.get(position.id)
-    return {
-      id: position.id,
-      label: fromJob?.label ?? position.label,
-      note: position.note,
-      executor:
-        fromJob !== undefined && Object.keys(fromJob.executor).length > 0
-          ? fromJob.executor
-          : position.executor,
-      taskTypes: position.taskTypes,
-    }
-  })
-  const jobChannels = Array.isArray(jobDefinition.channels) ? jobDefinition.channels : []
-  // 作业详情里的 start / end 只是图标签；契约以工作流完整定义为准。
-  const start = workflowDefinition.start ?? jobDefinition.start
-  const end = workflowDefinition.end ?? jobDefinition.end
-  return {
-    ...workflowDefinition,
-    positions: merged,
-    ...(jobChannels.length > 0
-      ? { channels: jobChannels }
-      : workflowDefinition.channels !== undefined
-        ? { channels: workflowDefinition.channels }
-        : {}),
-    ...(start !== undefined ? { start } : {}),
-    ...(end !== undefined ? { end } : {}),
-  }
-}
-
-/**
  * 任务详情里「是不是人任务」。
  *
  * @param state
@@ -695,8 +662,7 @@ export function mergedDefinition(
  * @returns
  */
 export function isHumanTask(state: PageState, task: { position?: string } | null): boolean {
-  const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state))
-  return isHumanPosition(definition, task?.position)
+  return isHumanPosition(jobPinnedDefinition(state), task?.position)
 }
 
 /**

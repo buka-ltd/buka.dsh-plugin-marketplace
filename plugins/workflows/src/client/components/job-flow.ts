@@ -12,10 +12,8 @@ import type { GraphEdgeInput, GraphNodeInput } from '../graph/layout.ts'
 import { renderWorkflowGraph } from '../graph/render.ts'
 import {
   channelsOf,
-  currentDefinition,
-  currentJobDefinition,
+  jobPinnedDefinition,
   jobTasks,
-  mergedDefinition,
   positionsOf,
   takenChannels,
   taskProgress,
@@ -26,7 +24,7 @@ import type { TaskSummary } from '../types.ts'
 /** 实时流程视图。 */
 export function renderJobFlow(page: AppContext): React.ReactElement {
   const { t, state, actions } = page
-  const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state))
+  const definition = jobPinnedDefinition(state)
   const tasks = jobTasks(state)
   const positions = positionsOf(definition)
   const taken = takenChannels(tasks)

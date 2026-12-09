@@ -5,11 +5,16 @@
 import type React from 'react'
 
 import { h } from '../element.ts'
-import { formatTime } from '../format.ts'
+import { formatTime, statusLabel } from '../format.ts'
 import { fill } from '../i18n.ts'
-import { filterJobs, sortJobs } from '../model.ts'
+import { currentDefinition, filterJobs, positionLabel, sortJobs } from '../model.ts'
 import type { AppContext } from '../page-context.ts'
-import { DEFINITION_VERSION, type JobFilter, type JobSummary } from '../types.ts'
+import {
+  DEFINITION_VERSION,
+  type JobActiveTask,
+  type JobFilter,
+  type JobSummary,
+} from '../types.ts'
 import { renderEmptyAction, renderFailure, renderLoading, renderStatusTag } from './parts.ts'
 
 /** 筛选定义。 */
@@ -109,6 +114,43 @@ export function renderWorkflowJobs(page: AppContext): React.ReactElement {
   )
 }
 
+/** 卡片标题回退用的输入摘要：原始配置 JSON 不当作人话展示。 */
+function inputSummaryText(job: JobSummary): string {
+  const raw = typeof job.inputSummary === 'string' ? job.inputSummary.trim() : ''
+  if (raw === '') return ''
+  // 旧记录把整段配置原样存成摘要：以 { / [ / " 开头的一律视为 JSON。
+  return /^[{["]/u.test(raw) ? '' : raw
+}
+
+/** 活动任务 chip 的悬浮说明：岗位 · 状态。 */
+function activeTaskTitle(page: AppContext, task: JobActiveTask): string {
+  const { t, state } = page
+  const position = positionLabel(currentDefinition(state), task.position, {
+    start: t('boardStart'),
+    end: t('boardEnd'),
+  })
+  return [position, statusLabel(t, task.status)].filter((part) => part !== '').join(' · ')
+}
+
+/** 分段进度短线：完成点亮主色，进行中用淡一点的主色，其余是底色。 */
+function progressSegments(total: number, done: number, running: number): React.ReactElement[] {
+  const doneCount = Math.min(done, total)
+  const runningCount = Math.min(running, total - doneCount)
+  const segments: React.ReactElement[] = []
+  for (let index = 0; index < total; index += 1) {
+    const tone =
+      index < doneCount ? 'done' : index < doneCount + runningCount ? 'running' : 'pending'
+    segments.push(
+      h('span', {
+        key: `segment-${index}`,
+        className: `buka-workflows-progressSegment is-${tone}`,
+        'aria-hidden': true,
+      }),
+    )
+  }
+  return segments
+}
+
 /** 一张作业卡片。 */
 function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): React.ReactElement {
   const { t, actions } = page
@@ -122,7 +164,7 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
   )
   const unavailable = job.availability?.available === false
   const title = typeof job.title === 'string' ? job.title.trim() : ''
-  const summary = typeof job.inputSummary === 'string' ? job.inputSummary : ''
+  const summary = inputSummaryText(job)
   const done = typeof job.taskCounts?.completed === 'number' ? job.taskCounts.completed : 0
   const ready = typeof job.taskCounts?.ready === 'number' ? job.taskCounts.ready : 0
   const running = typeof job.taskCounts?.running === 'number' ? job.taskCounts.running : 0
@@ -130,6 +172,9 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
     (job.taskCounts?.failed ?? 0) +
     (job.taskCounts?.blocked ?? 0) +
     (job.taskCounts?.cancelled ?? 0)
+  const activeTasks = Array.isArray(job.activeTasks)
+    ? job.activeTasks.filter((task) => typeof task?.id === 'string' && task.id !== '')
+    : []
   const parts = [
     total > 0 ? fill(t, 'jobTaskProgress', { done, total }) : t('jobNoTasks'),
     running > 0 ? `${t('statusRunning')} ${running}` : '',
@@ -144,7 +189,7 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
 
   return h(
     'li',
-    { key: job.id },
+    { key: job.id, className: 'buka-workflows-cardItem' },
     h(
       'button',
       {
@@ -175,22 +220,39 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
             ? h('span', { className: 'buka-workflows-tag' }, t('workerUnavailable'))
             : null,
           renderStatusTag(t, job.status, 'job'),
+          total > 0
+            ? h(
+                'span',
+                { className: 'buka-workflows-cardProgress', 'aria-hidden': true },
+                ...progressSegments(total, done, running),
+              )
+            : null,
         ),
       ),
       title !== '' && summary !== ''
         ? h('span', { className: 'buka-workflows-cardDesc' }, summary)
         : null,
       h('span', { className: 'buka-workflows-meta' }, parts.join(' · ')),
-      total > 0
-        ? h(
-            'span',
-            { className: 'buka-workflows-progress', 'aria-hidden': true },
-            h('span', {
-              className: `buka-workflows-progressBar is-${job.status ?? 'pending'}`,
-              style: { width: `${Math.round((done / total) * 100)}%` },
-            }),
-          )
-        : null,
     ),
+    // chip 行放在卡片按钮外：按钮不能嵌套按钮；点 chip 只开任务抽屉，不离开列表页。
+    activeTasks.length === 0
+      ? null
+      : h(
+          'div',
+          { className: 'buka-workflows-cardChips' },
+          ...activeTasks.map((task) =>
+            h(
+              'button',
+              {
+                key: task.id,
+                type: 'button',
+                className: 'buka-workflows-chip',
+                title: activeTaskTitle(page, task),
+                onClick: () => actions.openJobTask(job.id, task.id),
+              },
+              task.typeLabel ?? task.type ?? task.id,
+            ),
+          ),
+        ),
   )
 }

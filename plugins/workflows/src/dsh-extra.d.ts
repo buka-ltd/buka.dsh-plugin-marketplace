@@ -7,6 +7,27 @@
 
 // 显式 import 一次：模块增强必须在本文件里 import 被增强的模块才会合并。
 import type {} from '@deepseek-ai/cordis'
+import type {} from './workers/dsh-extra.ts'
+
+/**
+ * 工作区注册表补上归档作业用到的方法。
+ *
+ * 服务实例由 workers 一半的 `workspaceRegistry` 声明承载（必填）；这里只补
+ * 归档入口，按可选方法处理——部分组合没有它时归档返回 `archive-unavailable`。
+ */
+declare module './workers/dsh-extra.ts' {
+  interface WorkspaceRegistry {
+    /**
+     * 归档一个会话；会话既不在运行也不在持久化存储里时抛
+     * `name: 'WorkspaceUnknownSessionError'` 的错误。
+     *
+     * @param sessionId 会话 id
+     * @param options `stopActivity` 表示先停掉正在跑的工作
+     * @returns 归档并派发停止请求之后 resolve
+     */
+    archiveSession?(sessionId: string, options?: { readonly stopActivity?: boolean }): Promise<void>
+  }
+}
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

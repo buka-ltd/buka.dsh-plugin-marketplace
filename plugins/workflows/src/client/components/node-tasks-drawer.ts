@@ -10,14 +10,7 @@ import { executorAvatarId, renderAvatar } from '../avatars.ts'
 import { ClientModal, h } from '../element.ts'
 import { formatWaiting } from '../format.ts'
 import { fill } from '../i18n.ts'
-import {
-  currentDefinition,
-  currentJobDefinition,
-  jobTasks,
-  mergedDefinition,
-  positionsOf,
-  sortTasks,
-} from '../model.ts'
+import { jobPinnedDefinition, jobTasks, positionsOf, sortTasks } from '../model.ts'
 import type { AppContext } from '../page-context.ts'
 import type { TaskSummary } from '../types.ts'
 import {
@@ -35,7 +28,7 @@ export function renderNodeTasksDrawer(page: AppContext): React.ReactElement | nu
   if (selection === null) return null
   const tasks = sortTasks(jobTasks(state).filter((task) => task.position === selection.positionId))
   const title = fill(t, 'nodeTasksTitle', { label: selection.label })
-  const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state))
+  const definition = jobPinnedDefinition(state)
   const position = positionsOf(definition).find((item) => item.id === selection.positionId)
   const avatar = renderAvatar(
     executorAvatarId(position?.executor),

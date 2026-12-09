@@ -6,14 +6,8 @@
  */
 
 import { messageOf } from '../format.ts'
-import {
-  actionOf,
-  currentDefinition,
-  currentJobDefinition,
-  jobTasks,
-  mergedDefinition,
-  taskTypeOf,
-} from '../model.ts'
+import { fill } from '../i18n.ts'
+import { actionOf, currentDefinition, jobTasks, taskTypeOf } from '../model.ts'
 import { postJson } from '../request.ts'
 import { writeRouteHash } from '../routing.ts'
 import { parseJson, parseSchemaValues, schemaFields } from '../schema.ts'
@@ -35,6 +29,7 @@ import type {
 import {
   isRecord,
   JOB_ACTION_ROUTE,
+  JOB_ARCHIVE_ROUTE,
   JOB_RESTART_ROUTE,
   JOB_START_ROUTE,
   TASK_ACTION_ROUTE,
@@ -77,11 +72,13 @@ export interface AppActions extends ActionDeps {
   setNewJobDelivery: (value: string) => void
   submitNewJob: () => Promise<void>
   cancelJob: () => Promise<void>
+  archiveJob: () => Promise<void>
   retryDelivery: () => Promise<void>
   openRestart: () => void
   closeRestart: () => void
   restartJob: (mode: JobRestartMode) => Promise<void>
   openTask: (taskId: string) => void
+  openJobTask: (jobId: string, taskId: string) => void
   closeTask: () => void
   setTaskField: (name: string, value: string) => void
   setTaskText: (text: string) => void
@@ -156,6 +153,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
           taskTypeSelection: null,
           nodeTasks: null,
           taskId: null,
+          taskJobId: null,
           task: idle<TaskDetail>(),
           attachment: null,
           tick: current.tick + 1,
@@ -177,6 +175,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
         taskTypeSelection: null,
         nodeTasks: null,
         taskId: null,
+        taskJobId: null,
         task: idle<TaskDetail>(),
         attachment: null,
         tick: current.tick + 1,
@@ -208,6 +207,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
         taskTypeSelection: null,
         nodeTasks: null,
         taskId: null,
+        taskJobId: null,
         task: idle<TaskDetail>(),
         attachment: null,
         tick: current.tick + 1,
@@ -229,6 +229,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
           definitionSelection: null,
           taskTypeSelection: null,
           taskId: null,
+          taskJobId: null,
           task: idle<TaskDetail>(),
           attachment: null,
         }))
@@ -246,6 +247,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
         taskTypeSelection: null,
         nodeTasks: null,
         taskId: null,
+        taskJobId: null,
         task: idle<TaskDetail>(),
         attachment: null,
         tick: current.tick + 1,
@@ -277,6 +279,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
         setState((current) => ({
           ...current,
           nodeTasks: null,
+          taskJobId: jobIdOf(current) || null,
           taskId: list[0]?.id ?? null,
           task: { status: 'loading', data: null, error: null },
           taskForm: { action: null, values: {}, text: '', error: null, submitting: false },
@@ -455,6 +458,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
             finalTask: idle<TaskDetail>(),
             attachments: idle<AttachmentMeta[]>(),
             taskId: null,
+            taskJobId: null,
             task: idle<TaskDetail>(),
             attachment: null,
             tick: now.tick + 1,
@@ -488,6 +492,26 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
       } catch (failure) {
         setState((current) => ({ ...current, busy: null }))
         flash('error', `${t('taskActionFailed')} ${messageOf(failure)}`)
+      }
+    },
+
+    async archiveJob() {
+      const jobId = jobIdOf()
+      if (jobId === '') return
+      setState((current) => ({ ...current, busy: 'archive-job' }))
+      try {
+        const body = await postJson<{ archived?: unknown }>(JOB_ARCHIVE_ROUTE, { jobId })
+        const archived = Array.isArray(body.archived) ? body.archived : []
+        setState((current) => ({ ...current, busy: null, tick: current.tick + 1 }))
+        flash(
+          'success',
+          archived.length === 0
+            ? t('archiveJobNone')
+            : fill(t, 'archiveJobDone', { n: archived.length }),
+        )
+      } catch (failure) {
+        setState((current) => ({ ...current, busy: null }))
+        flash('error', `${t('archiveJobFailed')} ${messageOf(failure)}`)
       }
     },
 
@@ -542,6 +566,7 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
             finalTask: idle<TaskDetail>(),
             attachments: idle<AttachmentMeta[]>(),
             taskId: null,
+            taskJobId: null,
             task: idle<TaskDetail>(),
             attachment: null,
             tick: now.tick + 1,
@@ -573,9 +598,25 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
       setState((current) => ({
         ...current,
         nodeTasks: null,
+        taskJobId: jobIdOf(current) || null,
         taskId,
         task: { status: 'loading', data: null, error: null },
         taskForm: { action: null, values: {}, text: '', error: null, submitting: false },
+      }))
+    },
+
+    openJobTask(jobId, taskId) {
+      // 作业列表页的任务 chip：只开任务抽屉，不切路由。
+      setState((current) => ({
+        ...current,
+        nodeTasks: null,
+        taskJobId: jobId,
+        taskId,
+        // 已加载的正是这个作业时保留详情；否则清空，让取数 effect 按 JOB_ROUTE 拉一次。
+        job: current.job.data?.job?.id === jobId ? current.job : idle<JobDetail>(),
+        task: { status: 'loading', data: null, error: null },
+        taskForm: { action: null, values: {}, text: '', error: null, submitting: false },
+        tick: current.tick + 1,
       }))
     },
 
@@ -583,6 +624,9 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
       setState((current) => ({
         ...current,
         taskId: null,
+        taskJobId: null,
+        // 从列表打开的作业详情只为抽屉服务：关掉后不再占着页面状态。
+        ...(current.route.kind === 'job' ? {} : { job: idle<JobDetail>() }),
         task: idle<TaskDetail>(),
         taskForm: { action: null, values: {}, text: '', error: null, submitting: false },
       }))
@@ -624,8 +668,6 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
       let input: Record<string, unknown> | null = null
       let selectedAction: string | null = null
       if (action === 'complete') {
-        const workflowDefinition = currentDefinition(current)
-        const jobDefinition = mergedDefinition(currentJobDefinition(current), workflowDefinition)
         const form = current.taskForm
         const selected = actionOf(taskTypeOf(current, task), form.action)
         selectedAction = typeof selected?.id === 'string' && selected.id !== '' ? selected.id : null
@@ -637,7 +679,6 @@ export function createActions(store: PageStore, deps: ActionDeps): AppActions {
           }
           input = parsed.value
         }
-        void jobDefinition
       }
 
       setState((now) => ({ ...now, taskForm: { ...now.taskForm, submitting: true, error: null } }))

@@ -318,14 +318,19 @@ export interface WorkflowVersionRecord {
   readonly createdAt: IsoTime
 }
 
-/** workflows 表里的一条记录。 */
+/**
+ * workflows 表里的一条记录。
+ *
+ * 版本快照不再内嵌：每个版本是 `<dataDir>/workflows/<id>/versions/<version>.json`
+ * 下的独立文件，记录里只保留 `latestVersion`；`store.listWorkflowVersions` /
+ * `store.readWorkflowVersion` 从内存缓存同步读取。
+ */
 export interface WorkflowRecord {
   readonly id: string
   readonly name: string
   readonly description: string
   readonly status: WorkflowStatus
   readonly latestVersion: number
-  readonly versions: Record<string, WorkflowVersionRecord>
   /** 作业编号计数器；在所属工作流内持久递增，删除归档不回退。 */
   readonly jobSeq: number
   readonly createdAt: IsoTime
@@ -407,7 +412,12 @@ export interface JobRecord {
   readonly workflowDescription: string
   /** 可选的可读标题；旧记录没有该字段，页面回退到输入摘要。 */
   readonly title?: string | undefined
-  /** 创建时钉住的完整定义快照。 */
+  /**
+   * 创建时钉住的完整定义快照。
+   *
+   * 新作业不把定义写进存储：`(workflowId, workflowVersion)` 指向的版本文件就是
+   * 锁定的快照，读取时由 store 补水；旧记录内嵌的定义继续作为兜底优先使用。
+   */
   readonly definition: WorkflowDefinition
   readonly status: JobStatus
   readonly starter: Starter

@@ -48,6 +48,23 @@ export interface WorkersServiceLike {
   openSession?(request: Record<string, unknown>): unknown
 }
 
+/**
+ * 工作区注册表里本插件归档作业时用到的部分。
+ *
+ * 只声明 `archiveSession`：工作区注册表不在 `inject` 里，引擎用 `ctx.get()` 取
+ * 服务并按这个最小形状收窄，避免把插件绑死在完整注册表 API 上。
+ */
+export interface SessionArchiveRegistryLike {
+  /**
+   * 归档一个会话。
+   *
+   * @param sessionId 会话 id
+   * @param options `stopActivity` 表示先停掉正在跑的工作
+   * @returns 归档并派发停止请求之后 resolve
+   */
+  archiveSession?(sessionId: string, options?: { readonly stopActivity?: boolean }): Promise<void>
+}
+
 /** `agentPresets` 服务里本插件用到的部分。 */
 export interface AgentPresetsServiceLike {
   /** 当前声明的预设（含激活失败的 broken 行）；服务缺失时取不到。 */
@@ -95,6 +112,13 @@ export interface EngineDeps {
    * 默认 5 分钟；测试可以传一个很短的值来验证兜底路径。
    */
   readonly retireGraceMs?: number | undefined
+  /**
+   * 归档一个会话的实现；省略时读宿主 `ctx.workspaceRegistry.archiveSession()`。
+   *
+   * 测试或嵌入方可以覆盖，避免依赖真实宿主服务；无论哪种来源，未知会话都必须
+   * 抛 `name: 'WorkspaceUnknownSessionError'` 的错误，引擎据此记为 `skipped`。
+   */
+  readonly archiveSessions?: ((sessionId: string) => Promise<void>) | undefined
 }
 
 /**

@@ -519,6 +519,12 @@ window.__ModuleLoader__.load({
     	cancelJob: "Cancel job",
     	cancelJobConfirm: "Unfinished tasks will stop. ",
     	cancelJobConfirmAction: "Confirm cancel",
+    	archiveJob: "Archive job",
+    	archiveJobConfirm: "Every session created by this job is archived together; restore it later from the session list.",
+    	archiveJobConfirmAction: "Confirm archive",
+    	archiveJobDone: "Archived {n} sessions",
+    	archiveJobNone: "No sessions to archive",
+    	archiveJobFailed: "Archive failed: ",
     	retryDelivery: "Retry delivery",
     	deliveryRetryHint: "The end task is still waiting because delivery failed.",
     	deliveryRetryStarted: "Delivery retry requested.",
@@ -821,6 +827,12 @@ window.__ModuleLoader__.load({
     	cancelJob: "取消作业",
     	cancelJobConfirm: "未完成的任务都会停止。",
     	cancelJobConfirmAction: "确认取消",
+    	archiveJob: "归档",
+    	archiveJobConfirm: "该作业创建的全部会话会一起归档，之后可在会话列表恢复。",
+    	archiveJobConfirmAction: "确认归档",
+    	archiveJobDone: "已归档 {n} 个会话",
+    	archiveJobNone: "没有可归档的会话",
+    	archiveJobFailed: "归档失败：",
     	retryDelivery: "重试交付",
     	deliveryRetryHint: "结束任务仍在等待：交付没有成功。",
     	deliveryRetryStarted: "已发起重试交付。",
@@ -1077,6 +1089,8 @@ window.__ModuleLoader__.load({
     const JOB_START_ROUTE = "/workflow/job/start";
     /** 作业动作：cancel / retry-delivery。 */
     const JOB_ACTION_ROUTE = "/workflow/job/action";
+    /** 归档作业创建的全部会话：archived / skipped / failed 分开返回。 */
+    const JOB_ARCHIVE_ROUTE = "/workflow/job/archive";
     /** 重启失败作业：failed（从失败位置）/ scratch（从头开始）。 */
     const JOB_RESTART_ROUTE = "/workflow/job/restart";
     /** 任务详情（payload / 依赖 / 执行记录 / 结果 / 操作）。 */
@@ -1487,6 +1501,15 @@ window.__ModuleLoader__.load({
     	if (!isRecord(definition)) return null;
     	return definition;
     }
+    /**
+    * 作业视图使用的定义：优先作业钉住的快照。
+    *
+    * @param state 页面状态
+    * @returns 作业定义；只有旧 Host 的作业详情缺定义时才回退到工作流定义
+    */
+    function jobPinnedDefinition(state) {
+    	return currentJobDefinition(state) ?? currentDefinition(state);
+    }
     /** 把定义里的岗位归一化。 */
     function positionsOf(definition) {
     	const list = asArray(definition?.positions);
@@ -1542,23 +1565,23 @@ window.__ModuleLoader__.load({
     	return out;
     }
     /**
-    * 找任务类型定义。作业详情精简版可能不含 `taskTypes`，此时回退到工作流完整定义。
+    * 找任务类型定义。
+    *
+    * 任务类型只认作业钉住的定义：工作流后来新增 / 修改的任务类型不能混进历史
+    * 作业。只有作业详情缺定义（旧 Host）时才回退到工作流定义。
     *
     * @param jobDefinition 作业详情里的定义
-    * @param workflowDefinition 工作流完整定义（可选）
+    * @param workflowDefinition 工作流完整定义（仅在作业定义缺失时使用）
     * @param positionId 岗位 id
     * @param typeId 任务类型 id
     * @returns
     */
     function findTaskType(jobDefinition, workflowDefinition, positionId, typeId) {
-    	for (const definition of [jobDefinition, workflowDefinition]) {
-    		if (definition === null) continue;
-    		const position = positionsOf(definition).find((item) => item.id === positionId);
-    		if (position === void 0) continue;
-    		const found = position.taskTypes.find((type) => type.id === typeId);
-    		if (found !== void 0) return found;
-    	}
-    	return null;
+    	const definition = jobDefinition ?? workflowDefinition;
+    	if (definition === null) return null;
+    	const position = positionsOf(definition).find((item) => item.id === positionId);
+    	if (position === void 0) return null;
+    	return position.taskTypes.find((type) => type.id === typeId) ?? null;
     }
     /** 任务是否属于「人岗位」。 */
     function isHumanPosition(definition, positionId) {
@@ -1681,9 +1704,9 @@ window.__ModuleLoader__.load({
     	const assistant = taskTypeOf(state, task)?.assistant;
     	return typeof assistant === "string" && assistant.trim() !== "" ? assistant.trim() : null;
     }
-    /** 岗位主体（当前作业定义 + 工作流定义合并后）。 */
+    /** 岗位主体（作业钉住的定义）。 */
     function positionExecutorOf(state, positionId) {
-    	return positionsOf(mergedDefinition(currentJobDefinition(state), currentDefinition(state))).find((position) => position.id === positionId)?.executor ?? null;
+    	return positionsOf(jobPinnedDefinition(state)).find((position) => position.id === positionId)?.executor ?? null;
     }
     /**
     * 任务「谁在办」：人任务说代办 / 待你办理 / 你在办理，执行者任务只说执行者。
@@ -1720,38 +1743,6 @@ window.__ModuleLoader__.load({
     	};
     }
     /**
-    * 作业详情里的 `definition` 与工作流定义合并（作业精简版缺 taskTypes 时回退）。
-    *
-    * @param jobDefinition
-    * @param workflowDefinition
-    * @returns
-    */
-    function mergedDefinition(jobDefinition, workflowDefinition) {
-    	if (jobDefinition === null) return workflowDefinition;
-    	if (workflowDefinition === null) return jobDefinition;
-    	const byId = new Map(positionsOf(jobDefinition).map((position) => [position.id, position]));
-    	const merged = positionsOf(workflowDefinition).map((position) => {
-    		const fromJob = byId.get(position.id);
-    		return {
-    			id: position.id,
-    			label: fromJob?.label ?? position.label,
-    			note: position.note,
-    			executor: fromJob !== void 0 && Object.keys(fromJob.executor).length > 0 ? fromJob.executor : position.executor,
-    			taskTypes: position.taskTypes
-    		};
-    	});
-    	const jobChannels = Array.isArray(jobDefinition.channels) ? jobDefinition.channels : [];
-    	const start = workflowDefinition.start ?? jobDefinition.start;
-    	const end = workflowDefinition.end ?? jobDefinition.end;
-    	return {
-    		...workflowDefinition,
-    		positions: merged,
-    		...jobChannels.length > 0 ? { channels: jobChannels } : workflowDefinition.channels !== void 0 ? { channels: workflowDefinition.channels } : {},
-    		...start !== void 0 ? { start } : {},
-    		...end !== void 0 ? { end } : {}
-    	};
-    }
-    /**
     * 任务详情里「是不是人任务」。
     *
     * @param state
@@ -1759,7 +1750,7 @@ window.__ModuleLoader__.load({
     * @returns
     */
     function isHumanTask(state, task) {
-    	return isHumanPosition(mergedDefinition(currentJobDefinition(state), currentDefinition(state)), task?.position);
+    	return isHumanPosition(jobPinnedDefinition(state), task?.position);
     }
     /**
     * 任务详情对应的任务类型定义（抽屉展示 assistant / mode / 产出 schema）。
@@ -2065,10 +2056,10 @@ window.__ModuleLoader__.load({
     		className: "buka-workflows-input",
     		onChange: (event) => onChange(event.target.value)
     	});
-    	else if (isMultilineField(field)) control = h("textarea", {
+    	else if (options.preferTextarea === true || isMultilineField(field)) control = h("textarea", {
     		id,
     		className: "buka-workflows-textarea",
-    		rows: 3,
+    		rows: options.preferTextarea === true ? 4 : 3,
     		value,
     		onChange: (event) => onChange(event.target.value)
     	});
@@ -3021,7 +3012,7 @@ window.__ModuleLoader__.load({
     	const { t, state } = page;
     	const tasks = jobTasks(state);
     	if (tasks.length === 0) return renderEmpty(t("boardEmpty"), t("boardEmptyHint"));
-    	const rows = boardRows(mergedDefinition(currentJobDefinition(state), currentDefinition(state)), tasks, {
+    	const rows = boardRows(jobPinnedDefinition(state), tasks, {
     		engine: t("boardEngine"),
     		starter: t("boardStarter")
     	}).filter((row) => row.kind === "position" || row.tasks.length > 0);
@@ -4335,7 +4326,7 @@ window.__ModuleLoader__.load({
     /** 实时流程视图。 */
     function renderJobFlow(page) {
     	const { t, state, actions } = page;
-    	const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state));
+    	const definition = jobPinnedDefinition(state);
     	const tasks = jobTasks(state);
     	const positions = positionsOf(definition);
     	const taken = takenChannels(tasks);
@@ -4446,7 +4437,7 @@ window.__ModuleLoader__.load({
     	if (loaded.status !== "ready" && loaded.data === null) return renderLoading(page);
     	const items = loaded.data ?? [];
     	if (items.length === 0) return renderEmpty(t("outputsEmpty"), t("outputsEmptyHint"));
-    	const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state));
+    	const definition = jobPinnedDefinition(state);
     	const groups = assetGroups(items, jobTasks(state), definition, {
     		start: t("boardStart"),
     		end: t("boardEnd")
@@ -4496,7 +4487,7 @@ window.__ModuleLoader__.load({
     	const { t, state, actions } = page;
     	const job = state.job.data?.job;
     	if (job === void 0) return renderEmpty(t("notFound"));
-    	const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state));
+    	const definition = jobPinnedDefinition(state);
     	const tasks = jobTasks(state);
     	const input = job.input ?? {};
     	const starter = isRecord(job.starter) ? job.starter : null;
@@ -4694,7 +4685,7 @@ window.__ModuleLoader__.load({
     	if (selection === null) return null;
     	const tasks = sortTasks(jobTasks(state).filter((task) => task.position === selection.positionId));
     	const title = fill(t, "nodeTasksTitle", { label: selection.label });
-    	const position = positionsOf(mergedDefinition(currentJobDefinition(state), currentDefinition(state))).find((item) => item.id === selection.positionId);
+    	const position = positionsOf(jobPinnedDefinition(state)).find((item) => item.id === selection.positionId);
     	const avatar = renderAvatar$1(executorAvatarId(position?.executor), 28, "buka-workflows-drawerAvatar");
     	const meta = [fill(t, "flowTaskCount", { n: tasks.length }), position === void 0 ? "" : renderExecutor(page, position.executor)].filter((part) => part !== "");
     	return h(ClientModal, {
@@ -4834,7 +4825,8 @@ window.__ModuleLoader__.load({
     		schema: typed,
     		values: form.values,
     		onChange: actions.setTaskField,
-    		idPrefix: `buka-workflows-task-${task.id}`
+    		idPrefix: `buka-workflows-task-${task.id}`,
+    		preferTextarea: true
     	}));
     	else if (typed !== null) elements.push(h("div", {
     		key: "json",
@@ -4849,7 +4841,7 @@ window.__ModuleLoader__.load({
     	}, t("actionTextLabel")), h("textarea", {
     		id: `buka-workflows-task-${task.id}-text`,
     		className: "buka-workflows-textarea",
-    		rows: 2,
+    		rows: 4,
     		value: form.text,
     		onChange: (event) => actions.setTaskText(event.target.value)
     	})));
@@ -4908,7 +4900,7 @@ window.__ModuleLoader__.load({
     /** 任务岗位对应的执行者头像。 */
     function executorAvatar(page, task) {
     	if (task.position === void 0 || task.position === "") return void 0;
-    	return executorAvatarId(positionsOf(mergedDefinition(currentJobDefinition(page.state), currentDefinition(page.state))).find((item) => item.id === task.position)?.executor);
+    	return executorAvatarId(positionsOf(jobPinnedDefinition(page.state)).find((item) => item.id === task.position)?.executor);
     }
     /** 抽屉正文。 */
     function renderTaskBody(page, task) {
@@ -5014,7 +5006,7 @@ window.__ModuleLoader__.load({
     /** 结束任务的交付物：置顶，并跳过重复的「任务输入」。 */
     function renderFinalDeliverable(page, task) {
     	const { t, state } = page;
-    	const endSchema = currentJobDefinition(state)?.end?.content;
+    	const endSchema = jobPinnedDefinition(state)?.end?.content;
     	return renderSection(t("finalDeliverableTitle"), h("div", { className: "buka-workflows-deliverable" }, renderReadonlyValue(page, isRecord(endSchema) ? endSchema : null, task.content ?? null, t("taskContentEmpty"), { markdown: true })));
     }
     /** 执行记录的一行。 */
@@ -5235,6 +5227,35 @@ window.__ModuleLoader__.load({
     		onClick: () => actions.setJobFilter("all")
     	}, t("jobsFilterReset"))]) : h("ul", { className: "buka-workflows-cards" }, ...visible.map((job) => renderJobCard(page, workflowId, job))));
     }
+    /** 卡片标题回退用的输入摘要：原始配置 JSON 不当作人话展示。 */
+    function inputSummaryText(job) {
+    	const raw = typeof job.inputSummary === "string" ? job.inputSummary.trim() : "";
+    	if (raw === "") return "";
+    	return /^[{["]/u.test(raw) ? "" : raw;
+    }
+    /** 活动任务 chip 的悬浮说明：岗位 · 状态。 */
+    function activeTaskTitle(page, task) {
+    	const { t, state } = page;
+    	return [positionLabel(currentDefinition(state), task.position, {
+    		start: t("boardStart"),
+    		end: t("boardEnd")
+    	}), statusLabel(t, task.status)].filter((part) => part !== "").join(" · ");
+    }
+    /** 分段进度短线：完成点亮主色，进行中用淡一点的主色，其余是底色。 */
+    function progressSegments(total, done, running) {
+    	const doneCount = Math.min(done, total);
+    	const runningCount = Math.min(running, total - doneCount);
+    	const segments = [];
+    	for (let index = 0; index < total; index += 1) {
+    		const tone = index < doneCount ? "done" : index < doneCount + runningCount ? "running" : "pending";
+    		segments.push(h("span", {
+    			key: `segment-${index}`,
+    			className: `buka-workflows-progressSegment is-${tone}`,
+    			"aria-hidden": true
+    		}));
+    	}
+    	return segments;
+    }
     /** 一张作业卡片。 */
     function renderJobCard(page, workflowId, job) {
     	const { t, actions } = page;
@@ -5243,11 +5264,12 @@ window.__ModuleLoader__.load({
     	const total = Object.values(job.taskCounts ?? {}).reduce((sum, value) => sum + (typeof value === "number" ? value : 0), 0);
     	const unavailable = job.availability?.available === false;
     	const title = typeof job.title === "string" ? job.title.trim() : "";
-    	const summary = typeof job.inputSummary === "string" ? job.inputSummary : "";
+    	const summary = inputSummaryText(job);
     	const done = typeof job.taskCounts?.completed === "number" ? job.taskCounts.completed : 0;
     	const ready = typeof job.taskCounts?.ready === "number" ? job.taskCounts.ready : 0;
     	const running = typeof job.taskCounts?.running === "number" ? job.taskCounts.running : 0;
     	const problem = (job.taskCounts?.failed ?? 0) + (job.taskCounts?.blocked ?? 0) + (job.taskCounts?.cancelled ?? 0);
+    	const activeTasks = Array.isArray(job.activeTasks) ? job.activeTasks.filter((task) => typeof task?.id === "string" && task.id !== "") : [];
     	const parts = [
     		total > 0 ? fill(t, "jobTaskProgress", {
     			done,
@@ -5258,19 +5280,25 @@ window.__ModuleLoader__.load({
     		problem > 0 ? `${t("jobsFilterProblem")} ${problem}` : "",
     		typeof job.updatedAt === "string" && job.updatedAt !== "" ? `${t("updatedAt")} ${formatTime(job.updatedAt)}` : typeof job.createdAt === "string" && job.createdAt !== "" ? `${t("jobCreatedAt")} ${formatTime(job.createdAt)}` : ""
     	].filter((part) => part !== "");
-    	return h("li", { key: job.id }, h("button", {
+    	return h("li", {
+    		key: job.id,
+    		className: "buka-workflows-cardItem"
+    	}, h("button", {
     		type: "button",
     		className: `buka-workflows-card${legacy ? " is-disabled" : ""}`,
     		disabled: legacy,
     		title: legacy ? t("jobLegacyHint") : void 0,
     		onClick: legacy ? void 0 : () => actions.openJob(workflowId, job.id)
-    	}, h("span", { className: "buka-workflows-cardHead" }, h("span", { className: "buka-workflows-cardTitleGroup" }, h("span", { className: "buka-workflows-seq" }, fill(t, "jobSeq", { seq: job.seq ?? 0 })), h("span", { className: "buka-workflows-cardTitle" }, title !== "" ? title : summary !== "" ? summary : job.id)), h("span", { className: "buka-workflows-cardTags" }, oldVersion ? h("span", { className: "buka-workflows-tag" }, t("jobLegacy")) : null, unavailable ? h("span", { className: "buka-workflows-tag" }, t("workerUnavailable")) : null, renderStatusTag(t, job.status, "job"))), title !== "" && summary !== "" ? h("span", { className: "buka-workflows-cardDesc" }, summary) : null, h("span", { className: "buka-workflows-meta" }, parts.join(" · ")), total > 0 ? h("span", {
-    		className: "buka-workflows-progress",
+    	}, h("span", { className: "buka-workflows-cardHead" }, h("span", { className: "buka-workflows-cardTitleGroup" }, h("span", { className: "buka-workflows-seq" }, fill(t, "jobSeq", { seq: job.seq ?? 0 })), h("span", { className: "buka-workflows-cardTitle" }, title !== "" ? title : summary !== "" ? summary : job.id)), h("span", { className: "buka-workflows-cardTags" }, oldVersion ? h("span", { className: "buka-workflows-tag" }, t("jobLegacy")) : null, unavailable ? h("span", { className: "buka-workflows-tag" }, t("workerUnavailable")) : null, renderStatusTag(t, job.status, "job"), total > 0 ? h("span", {
+    		className: "buka-workflows-cardProgress",
     		"aria-hidden": true
-    	}, h("span", {
-    		className: `buka-workflows-progressBar is-${job.status ?? "pending"}`,
-    		style: { width: `${Math.round(done / total * 100)}%` }
-    	})) : null));
+    	}, ...progressSegments(total, done, running)) : null)), title !== "" && summary !== "" ? h("span", { className: "buka-workflows-cardDesc" }, summary) : null, h("span", { className: "buka-workflows-meta" }, parts.join(" · "))), activeTasks.length === 0 ? null : h("div", { className: "buka-workflows-cardChips" }, ...activeTasks.map((task) => h("button", {
+    		key: task.id,
+    		type: "button",
+    		className: "buka-workflows-chip",
+    		title: activeTaskTitle(page, task),
+    		onClick: () => actions.openJobTask(job.id, task.id)
+    	}, task.typeLabel ?? task.type ?? task.id))));
     }
     // .build/workflows/client/components/workflow-list.js
     /**
@@ -5535,15 +5563,26 @@ window.__ModuleLoader__.load({
     			disabled: !workflowAvailable
     		}, t("newJob")));
     	}
-    	if (route.kind === "job") toolbar.push(h(ConfirmButton, {
-    		key: "cancel-job",
-    		label: t("cancelJob"),
-    		confirmLabel: t("cancelJobConfirmAction"),
-    		cancelLabel: t("cancel"),
-    		confirmText: t("cancelJobConfirm"),
-    		onConfirm: () => void actions.cancelJob(),
-    		disabled: state.busy === "cancel-job" || jobStatus !== "running"
-    	}));
+    	if (route.kind === "job") {
+    		toolbar.push(h(ConfirmButton, {
+    			key: "cancel-job",
+    			label: t("cancelJob"),
+    			confirmLabel: t("cancelJobConfirmAction"),
+    			cancelLabel: t("cancel"),
+    			confirmText: t("cancelJobConfirm"),
+    			onConfirm: () => void actions.cancelJob(),
+    			disabled: state.busy === "cancel-job" || jobStatus !== "running"
+    		}));
+    		toolbar.push(h(ConfirmButton, {
+    			key: "archive-job",
+    			label: t("archiveJob"),
+    			confirmLabel: t("archiveJobConfirmAction"),
+    			cancelLabel: t("cancel"),
+    			confirmText: t("archiveJobConfirm"),
+    			onConfirm: () => void actions.archiveJob(),
+    			disabled: state.busy === "archive-job" || jobStatus === void 0 || jobStatus === "running"
+    		}));
+    	}
     	toolbar.push(h(_deepseek_ai_dsh_client_ui_primitives.Button, {
     		key: "refresh",
     		variant: "outline",
@@ -5674,6 +5713,7 @@ window.__ModuleLoader__.load({
     					taskTypeSelection: null,
     					nodeTasks: null,
     					taskId: null,
+    					taskJobId: null,
     					task: idle$1(),
     					attachment: null,
     					tick: current.tick + 1
@@ -5694,6 +5734,7 @@ window.__ModuleLoader__.load({
     				taskTypeSelection: null,
     				nodeTasks: null,
     				taskId: null,
+    				taskJobId: null,
     				task: idle$1(),
     				attachment: null,
     				tick: current.tick + 1
@@ -5735,6 +5776,7 @@ window.__ModuleLoader__.load({
     				taskTypeSelection: null,
     				nodeTasks: null,
     				taskId: null,
+    				taskJobId: null,
     				task: idle$1(),
     				attachment: null,
     				tick: current.tick + 1
@@ -5755,6 +5797,7 @@ window.__ModuleLoader__.load({
     					definitionSelection: null,
     					taskTypeSelection: null,
     					taskId: null,
+    					taskJobId: null,
     					task: idle$1(),
     					attachment: null
     				}));
@@ -5776,6 +5819,7 @@ window.__ModuleLoader__.load({
     				taskTypeSelection: null,
     				nodeTasks: null,
     				taskId: null,
+    				taskJobId: null,
     				task: idle$1(),
     				attachment: null,
     				tick: current.tick + 1
@@ -5818,6 +5862,7 @@ window.__ModuleLoader__.load({
     				setState((current) => ({
     					...current,
     					nodeTasks: null,
+    					taskJobId: jobIdOf(current) || null,
     					taskId: list[0]?.id ?? null,
     					task: {
     						status: "loading",
@@ -6040,6 +6085,7 @@ window.__ModuleLoader__.load({
     						finalTask: idle$1(),
     						attachments: idle$1(),
     						taskId: null,
+    						taskJobId: null,
     						task: idle$1(),
     						attachment: null,
     						tick: now.tick + 1
@@ -6090,6 +6136,30 @@ window.__ModuleLoader__.load({
     					busy: null
     				}));
     				flash("error", `${t("taskActionFailed")} ${messageOf(failure)}`);
+    			}
+    		},
+    		async archiveJob() {
+    			const jobId = jobIdOf();
+    			if (jobId === "") return;
+    			setState((current) => ({
+    				...current,
+    				busy: "archive-job"
+    			}));
+    			try {
+    				const body = await postJson(JOB_ARCHIVE_ROUTE, { jobId });
+    				const archived = Array.isArray(body.archived) ? body.archived : [];
+    				setState((current) => ({
+    					...current,
+    					busy: null,
+    					tick: current.tick + 1
+    				}));
+    				flash("success", archived.length === 0 ? t("archiveJobNone") : fill(t, "archiveJobDone", { n: archived.length }));
+    			} catch (failure) {
+    				setState((current) => ({
+    					...current,
+    					busy: null
+    				}));
+    				flash("error", `${t("archiveJobFailed")} ${messageOf(failure)}`);
     			}
     		},
     		async retryDelivery() {
@@ -6182,6 +6252,7 @@ window.__ModuleLoader__.load({
     						finalTask: idle$1(),
     						attachments: idle$1(),
     						taskId: null,
+    						taskJobId: null,
     						task: idle$1(),
     						attachment: null,
     						tick: now.tick + 1
@@ -6212,6 +6283,7 @@ window.__ModuleLoader__.load({
     			setState((current) => ({
     				...current,
     				nodeTasks: null,
+    				taskJobId: jobIdOf(current) || null,
     				taskId,
     				task: {
     					status: "loading",
@@ -6227,10 +6299,34 @@ window.__ModuleLoader__.load({
     				}
     			}));
     		},
+    		openJobTask(jobId, taskId) {
+    			setState((current) => ({
+    				...current,
+    				nodeTasks: null,
+    				taskJobId: jobId,
+    				taskId,
+    				job: current.job.data?.job?.id === jobId ? current.job : idle$1(),
+    				task: {
+    					status: "loading",
+    					data: null,
+    					error: null
+    				},
+    				taskForm: {
+    					action: null,
+    					values: {},
+    					text: "",
+    					error: null,
+    					submitting: false
+    				},
+    				tick: current.tick + 1
+    			}));
+    		},
     		closeTask() {
     			setState((current) => ({
     				...current,
     				taskId: null,
+    				taskJobId: null,
+    				...current.route.kind === "job" ? {} : { job: idle$1() },
     				task: idle$1(),
     				taskForm: {
     					action: null,
@@ -6284,8 +6380,6 @@ window.__ModuleLoader__.load({
     			let input = null;
     			let selectedAction = null;
     			if (action === "complete") {
-    				const workflowDefinition = currentDefinition(current);
-    				mergedDefinition(currentJobDefinition(current), workflowDefinition);
     				const form = current.taskForm;
     				const selected = actionOf(taskTypeOf(current, task), form.action);
     				selectedAction = typeof selected?.id === "string" && selected.id !== "" ? selected.id : null;
@@ -6473,6 +6567,7 @@ window.__ModuleLoader__.load({
     		taskTypeSelection: null,
     		nodeTasks: null,
     		taskId: null,
+    		taskJobId: null,
     		task: idle(),
     		attachment: null,
     		attachments: idle(),
@@ -6521,7 +6616,8 @@ window.__ModuleLoader__.load({
     		window.addEventListener("hashchange", onHash);
     		return () => window.removeEventListener("hashchange", onHash);
     	}, []);
-    	const live = state.job.data?.job?.status === "running";
+    	const listedRunning = (state.workflow.data?.jobs ?? []).some((job) => job.status === "running");
+    	const live = state.job.data?.job?.status === "running" || listedRunning;
     	react.default.useEffect(() => {
     		const interval = setInterval(() => setState((current) => ({
     			...current,
@@ -6602,7 +6698,9 @@ window.__ModuleLoader__.load({
     			cancelled = true;
     		};
     	}, [workflowId, tick]);
-    	const jobId = route.kind === "job" ? route.jobId : "";
+    	const routeJobId = route.kind === "job" ? route.jobId : "";
+    	const taskJobId = state.taskJobId ?? "";
+    	const jobId = taskJobId !== "" ? taskJobId : routeJobId;
     	react.default.useEffect(() => {
     		if (jobId === "") return void 0;
     		let cancelled = false;
@@ -6641,7 +6739,7 @@ window.__ModuleLoader__.load({
     	const endTask = (state.job.data?.tasks ?? []).find((task) => task.position === "end" && typeof task.id === "string");
     	const endTaskId = typeof endTask?.id === "string" ? endTask.id : "";
     	react.default.useEffect(() => {
-    		if (jobId === "" || endTaskId === "") {
+    		if (routeJobId === "" || endTaskId === "") {
     			setState((current) => current.finalTask.status === "idle" && current.finalTask.data === null ? current : {
     				...current,
     				finalTask: idle()
@@ -6656,7 +6754,7 @@ window.__ModuleLoader__.load({
     				status: current.finalTask.data === null ? "loading" : current.finalTask.status
     			}
     		}));
-    		requestJson$1(`${TASK_ROUTE}?jobId=${encodeURIComponent(jobId)}&taskId=${encodeURIComponent(endTaskId)}`).then((body) => {
+    		requestJson$1(`${TASK_ROUTE}?jobId=${encodeURIComponent(routeJobId)}&taskId=${encodeURIComponent(endTaskId)}`).then((body) => {
     			if (cancelled) return;
     			if (!isRecord(body?.task)) return;
     			setState((current) => ({
@@ -6682,7 +6780,7 @@ window.__ModuleLoader__.load({
     			cancelled = true;
     		};
     	}, [
-    		jobId,
+    		routeJobId,
     		endTaskId,
     		tick
     	]);
@@ -6729,7 +6827,7 @@ window.__ModuleLoader__.load({
     	]);
     	const outputsView = route.kind === "job" && route.view === "outputs";
     	react.default.useEffect(() => {
-    		if (!outputsView || jobId === "") return void 0;
+    		if (!outputsView || routeJobId === "") return void 0;
     		let cancelled = false;
     		setState((current) => ({
     			...current,
@@ -6738,7 +6836,7 @@ window.__ModuleLoader__.load({
     				status: current.attachments.data === null ? "loading" : current.attachments.status
     			}
     		}));
-    		requestJson$1(`${ATTACHMENTS_ROUTE}?jobId=${encodeURIComponent(jobId)}`).then((body) => {
+    		requestJson$1(`${ATTACHMENTS_ROUTE}?jobId=${encodeURIComponent(routeJobId)}`).then((body) => {
     			if (cancelled) return;
     			const list = Array.isArray(body.attachments) ? body.attachments : [];
     			setState((current) => ({
@@ -6765,7 +6863,7 @@ window.__ModuleLoader__.load({
     		};
     	}, [
     		outputsView,
-    		jobId,
+    		routeJobId,
     		tick
     	]);
     	const attachmentId = state.attachment?.id ?? null;
@@ -6775,7 +6873,7 @@ window.__ModuleLoader__.load({
     		const controller = typeof AbortController === "function" ? new AbortController() : null;
     		const init = { headers: { accept: "application/json" } };
     		if (controller !== null) init.signal = controller.signal;
-    		fetch(attachmentUrl(jobId, attachmentId, "preview"), init).then(async (response) => {
+    		fetch(attachmentUrl(routeJobId, attachmentId, "preview"), init).then(async (response) => {
     			const parsed = await response.json().catch(() => null);
     			if (!response.ok || !isRecord(parsed) || parsed.ok !== true) throw new Error(isRecord(parsed) && typeof parsed.message === "string" ? parsed.message : `HTTP ${response.status}`);
     			const attachment = parsed.attachment;
@@ -6815,7 +6913,7 @@ window.__ModuleLoader__.load({
     	}, [
     		attachmentId,
     		attachmentLoading,
-    		jobId
+    		routeJobId
     	]);
     }
     // .build/workflows/client/state/use-page-state.js
@@ -6864,6 +6962,7 @@ window.__ModuleLoader__.load({
     			error: null
     		},
     		taskId: null,
+    		taskJobId: null,
     		task: {
     			status: "idle",
     			data: null,
@@ -10396,10 +10495,15 @@ window.__ModuleLoader__.load({
     .buka-workflows-cardTags{display:flex;align-items:center;gap:var(--buka-space-2, 8px);flex:none;flex-wrap:wrap}
     .buka-workflows-seq{flex:none;font-family:var(--ds-font-family-code);font-size:var(--buka-text-code, 11px);line-height:var(--buka-line-16, 16px);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-markdown-code-block);color:var(--dsw-alias-label-tertiary);padding:1px var(--buka-space-1, 4px)}
     .buka-workflows-meta{color:var(--dsw-alias-label-tertiary);margin:0;font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px);overflow-wrap:anywhere}
-    .buka-workflows-progress{display:block;width:100%;height:3px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;margin-top:2px}
-    .buka-workflows-progressBar{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary)}
-    .buka-workflows-progressBar.is-completed{background:var(--dsw-alias-state-success-primary)}
-    .buka-workflows-progressBar.is-failed,.buka-workflows-progressBar.is-cancelled{background:var(--dsw-alias-state-error-primary)}
+    .buka-workflows-cardItem{display:flex;flex-direction:column;gap:2px;min-width:0}
+    .buka-workflows-cardProgress{display:flex;align-items:center;gap:2px;margin-left:auto;flex:0 1 auto;max-width:45%;min-width:0;overflow:hidden}
+    .buka-workflows-progressSegment{display:block;height:3px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);flex:1 1 0;min-width:2px;max-width:6px}
+    .buka-workflows-progressSegment.is-done{background:var(--dsw-alias-brand-primary)}
+    .buka-workflows-progressSegment.is-running{background:var(--dsw-alias-brand-primary);opacity:.45}
+    .buka-workflows-cardChips{display:flex;flex-wrap:wrap;gap:var(--buka-space-1, 4px);padding:0 var(--buka-space-3, 12px) var(--buka-space-2, 8px)}
+    .buka-workflows-chip{display:inline-flex;align-items:center;max-width:100%;height:20px;padding:0 var(--buka-space-2, 8px);border:0.5px solid var(--dsw-alias-border-l2);border-radius:999px;background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:var(--buka-text-code, 11px);line-height:var(--buka-line-16, 16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+    @media (hover:hover){.buka-workflows-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
+    .buka-workflows-chip:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:1px}
     .buka-workflows-filters{display:flex;flex-wrap:wrap;gap:var(--buka-space-2, 8px)}
     .buka-workflows-filter{display:inline-flex;align-items:center;gap:var(--buka-space-2, 8px);height:28px;padding:0 var(--buka-space-3, 12px);border-radius:999px;border:0.5px solid var(--dsw-alias-border-l2);background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px);cursor:pointer}
     @media (hover:hover){.buka-workflows-filter:hover{background:var(--dsw-alias-interactive-bg-hover)}}

@@ -88,6 +88,7 @@ function applyHashRoute(current: PageState, next: Route): PageState {
     taskTypeSelection: null,
     nodeTasks: null,
     taskId: null,
+    taskJobId: null,
     task: idle<TaskDetail>(),
     attachment: null,
     attachments: idle<AttachmentMeta[]>(),
@@ -148,8 +149,10 @@ export function useWorkflowEffects(store: PageStore): void {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  // 作业在跑时缩短轮询间隔；看板 / 任务抽屉都靠它刷新。
-  const live = state.job.data?.job?.status === 'running'
+  // 作业在跑时缩短轮询间隔；看板 / 任务抽屉都靠它刷新。工作流页的作业列表
+  // 上只要有运行中的作业，也同样加快，活动任务 chip 才跟得上。
+  const listedRunning = (state.workflow.data?.jobs ?? []).some((job) => job.status === 'running')
+  const live = state.job.data?.job?.status === 'running' || listedRunning
   React.useEffect(() => {
     const interval = setInterval(
       () => setState((current) => ({ ...current, tick: current.tick + 1 })),
@@ -226,7 +229,10 @@ export function useWorkflowEffects(store: PageStore): void {
   }, [workflowId, tick])
 
   // 作业详情（含任务摘要）；看板 / 流程 / 概览 / 产出都从它派生。
-  const jobId = route.kind === 'job' ? route.jobId : ''
+  const routeJobId = route.kind === 'job' ? route.jobId : ''
+  // 任务抽屉可能从作业列表打开：从它所属的作业取数，页面路由保持不变。
+  const taskJobId = state.taskJobId ?? ''
+  const jobId = taskJobId !== '' ? taskJobId : routeJobId
   React.useEffect(() => {
     if (jobId === '') return undefined
     let cancelled = false
@@ -261,7 +267,8 @@ export function useWorkflowEffects(store: PageStore): void {
   )
   const endTaskId = typeof endTask?.id === 'string' ? endTask.id : ''
   React.useEffect(() => {
-    if (jobId === '' || endTaskId === '') {
+    // 最终交付物只属于作业详情页：从列表打开任务抽屉时不多发请求。
+    if (routeJobId === '' || endTaskId === '') {
       setState((current) =>
         current.finalTask.status === 'idle' && current.finalTask.data === null
           ? current
@@ -278,7 +285,7 @@ export function useWorkflowEffects(store: PageStore): void {
       },
     }))
     requestJson<{ task?: unknown }>(
-      `${TASK_ROUTE}?jobId=${encodeURIComponent(jobId)}&taskId=${encodeURIComponent(endTaskId)}`,
+      `${TASK_ROUTE}?jobId=${encodeURIComponent(routeJobId)}&taskId=${encodeURIComponent(endTaskId)}`,
     ).then(
       (body) => {
         if (cancelled) return
@@ -299,7 +306,7 @@ export function useWorkflowEffects(store: PageStore): void {
     return () => {
       cancelled = true
     }
-  }, [jobId, endTaskId, tick])
+  }, [routeJobId, endTaskId, tick])
 
   // 任务抽屉：点开卡片后按 tick 刷新，直到关掉。
   const taskId = state.taskId
@@ -340,7 +347,7 @@ export function useWorkflowEffects(store: PageStore): void {
   // 附件库（资产池）：只在资产视图打开时读取。
   const outputsView = route.kind === 'job' && route.view === 'outputs'
   React.useEffect(() => {
-    if (!outputsView || jobId === '') return undefined
+    if (!outputsView || routeJobId === '') return undefined
     let cancelled = false
     setState((current) => ({
       ...current,
@@ -350,7 +357,7 @@ export function useWorkflowEffects(store: PageStore): void {
       },
     }))
     requestJson<{ attachments?: unknown }>(
-      `${ATTACHMENTS_ROUTE}?jobId=${encodeURIComponent(jobId)}`,
+      `${ATTACHMENTS_ROUTE}?jobId=${encodeURIComponent(routeJobId)}`,
     ).then(
       (body) => {
         if (cancelled) return
@@ -371,7 +378,7 @@ export function useWorkflowEffects(store: PageStore): void {
     return () => {
       cancelled = true
     }
-  }, [outputsView, jobId, tick])
+  }, [outputsView, routeJobId, tick])
 
   // 附件预览：打开 / 切换附件时拉一次；关掉或换附件时中止旧请求。
   const attachmentId = state.attachment?.id ?? null
@@ -381,7 +388,7 @@ export function useWorkflowEffects(store: PageStore): void {
     const controller = typeof AbortController === 'function' ? new AbortController() : null
     const init: RequestInit = { headers: { accept: 'application/json' } }
     if (controller !== null) init.signal = controller.signal
-    fetch(attachmentUrl(jobId, attachmentId, 'preview'), init)
+    fetch(attachmentUrl(routeJobId, attachmentId, 'preview'), init)
       .then(async (response) => {
         const parsed: unknown = await response.json().catch(() => null)
         if (!response.ok || !isRecord(parsed) || parsed.ok !== true) {
@@ -426,7 +433,7 @@ export function useWorkflowEffects(store: PageStore): void {
     return () => {
       controller?.abort()
     }
-  }, [attachmentId, attachmentLoading, jobId])
+  }, [attachmentId, attachmentLoading, routeJobId])
 }
 
 /**

@@ -34,6 +34,7 @@ import {
 } from '../plugins/workflows/src/domain/status.ts'
 import { assertRobotContent, buildInitialTasks } from '../plugins/workflows/src/engine/tasks.ts'
 import { worktreeToolAvailable } from '../plugins/workflows/src/engine/worktree.ts'
+import { writeWorkflowVersionFile } from '../plugins/workflows/src/store/dirs.ts'
 import { WorkflowStore } from '../plugins/workflows/src/store/index.ts'
 import { toV7, toV9 } from './workflows-fixture-v7.mjs'
 
@@ -374,6 +375,28 @@ async function makeStore() {
 /** 深拷贝（JSON 化，测试 fixture 都是 JSON）。 */
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
+}
+
+/** 一条作业记录的最小形状；定义可选（落盘时由 store 剥离）。 */
+function jobFixture(overrides = {}) {
+  return {
+    id: 'job-1',
+    seq: 1,
+    workflowId: 'wf-1',
+    workflowVersion: 1,
+    workflowName: '研发交付',
+    workflowDescription: '',
+    status: 'running',
+    starter: { kind: 'human' },
+    input: {},
+    delivery: { kind: 'starter' },
+    inputSummary: '',
+    error: null,
+    createdAt: 't',
+    updatedAt: 't',
+    finishedAt: null,
+    ...overrides,
+  }
 }
 
 /** 在 fixture 上做一次修改，返回新定义。 */
@@ -1531,7 +1554,7 @@ test('store: workflow versions, status and job sequence', async () => {
     })
     assert.equal(second.latestVersion, 2)
     assert.equal(second.name, '研发交付 v2')
-    assert.equal(second.versions['1'].definition.name, '研发交付')
+    assert.equal(second.versions, undefined, '版本快照不再内嵌在记录里')
 
     assert.equal(store.readWorkflowVersion(created.id)?.version, 2)
     assert.equal(
@@ -1539,6 +1562,18 @@ test('store: workflow versions, status and job sequence', async () => {
       '研发交付',
     )
     assert.equal(store.readWorkflowVersion(created.id, 99), null)
+    assert.deepEqual(
+      store.listWorkflowVersions(created.id).map((record) => record.version),
+      [1, 2],
+    )
+
+    // 一版一个文件：路径、内容与记录一致。
+    const versionDir = path.join(dataDir, 'workflows', created.id, 'versions')
+    assert.deepEqual((await fs.readdir(versionDir)).sort(), ['1.json', '2.json'])
+    const storedV1 = JSON.parse(await fs.readFile(path.join(versionDir, '1.json'), 'utf8'))
+    assert.equal(storedV1.version, 1)
+    assert.equal(storedV1.definition.name, '研发交付')
+    assert.equal(typeof storedV1.createdAt, 'string')
 
     const activated = await store.activateWorkflow(created.id, true)
     assert.equal(activated.status, 'active')
@@ -1548,6 +1583,117 @@ test('store: workflow versions, status and job sequence', async () => {
     assert.equal(await store.allocateJobSeq(created.id), 1)
     assert.equal(await store.allocateJobSeq(created.id), 2)
     assert.equal(store.getWorkflow(created.id)?.jobSeq, 2)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: a saved version file is locked and each save bumps the version', async () => {
+  const { store, dataDir } = await makeStore()
+  try {
+    const workflow = await store.createWorkflow({
+      name: '研发交付',
+      description: '',
+      definition: sampleDefinition(),
+    })
+    const versionDir = path.join(dataDir, 'workflows', workflow.id, 'versions')
+    // 版本文件以独占方式创建：同一版本号不能再次写，已保存的快照被锁住。
+    await assert.rejects(
+      () =>
+        writeWorkflowVersionFile(dataDir, workflow.id, {
+          version: 1,
+          definition: { ...sampleDefinition(), name: '别人写的' },
+          createdAt: 't',
+        }),
+      /EEXIST/u,
+    )
+    const locked = JSON.parse(await fs.readFile(path.join(versionDir, '1.json'), 'utf8'))
+    assert.equal(locked.definition.name, '研发交付', '已保存的版本文件不被覆盖')
+
+    // 每次保存升一版，一版一个文件。
+    const second = await store.saveWorkflowVersion(workflow.id, {
+      ...sampleDefinition(),
+      name: '研发交付 v2',
+    })
+    assert.equal(second.latestVersion, 2)
+    const third = await store.saveWorkflowVersion(workflow.id, {
+      ...sampleDefinition(),
+      name: '研发交付 v3',
+    })
+    assert.equal(third.latestVersion, 3)
+    assert.deepEqual((await fs.readdir(versionDir)).sort(), ['1.json', '2.json', '3.json'])
+    assert.deepEqual(
+      store.listWorkflowVersions(workflow.id).map((record) => record.version),
+      [1, 2, 3],
+    )
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: concurrent saves allocate distinct version files', async () => {
+  const { store, dataDir } = await makeStore()
+  try {
+    const workflow = await store.createWorkflow({
+      name: '研发交付',
+      description: '',
+      definition: sampleDefinition(),
+    })
+    const [first, second] = await Promise.all([
+      store.saveWorkflowVersion(workflow.id, { ...sampleDefinition(), name: '并发保存 A' }),
+      store.saveWorkflowVersion(workflow.id, { ...sampleDefinition(), name: '并发保存 B' }),
+    ])
+    // 两个调用都成功，且各自落到不同的版本号。
+    assert.deepEqual(
+      [first.latestVersion, second.latestVersion].sort((left, right) => left - right),
+      [2, 3],
+    )
+    assert.equal(store.getWorkflow(workflow.id)?.latestVersion, 3)
+    const versionDir = path.join(dataDir, 'workflows', workflow.id, 'versions')
+    assert.deepEqual((await fs.readdir(versionDir)).sort(), ['1.json', '2.json', '3.json'])
+    assert.deepEqual(
+      store.listWorkflowVersions(workflow.id).map((record) => record.version),
+      [1, 2, 3],
+    )
+    const names = [2, 3]
+      .map(
+        (version) => store.readWorkflowVersion(workflow.id, version)?.versionRecord.definition.name,
+      )
+      .sort()
+    assert.deepEqual(names, ['并发保存 A', '并发保存 B'])
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: save retries past a version file written by a concurrent writer', async () => {
+  const { store, dataDir } = await makeStore()
+  try {
+    const workflow = await store.createWorkflow({
+      name: '研发交付',
+      description: '',
+      definition: sampleDefinition(),
+    })
+    // 另一个保存已经抢到 2.json，但记录还没追上（模拟写文件与更新记录之间的延迟）。
+    await writeWorkflowVersionFile(dataDir, workflow.id, {
+      version: 2,
+      definition: { ...sampleDefinition(), name: '抢先的保存' },
+      createdAt: 't2',
+    })
+    const saved = await store.saveWorkflowVersion(workflow.id, {
+      ...sampleDefinition(),
+      name: '重试的保存',
+    })
+    assert.equal(saved.latestVersion, 3, 'EEXIST 后换下一个版本号重试')
+    const versionDir = path.join(dataDir, 'workflows', workflow.id, 'versions')
+    assert.deepEqual((await fs.readdir(versionDir)).sort(), ['1.json', '2.json', '3.json'])
+    const untouched = JSON.parse(await fs.readFile(path.join(versionDir, '2.json'), 'utf8'))
+    assert.equal(untouched.definition.name, '抢先的保存', '已有版本文件不被覆盖')
+    assert.equal(
+      store.readWorkflowVersion(workflow.id, 3)?.versionRecord.definition.name,
+      '重试的保存',
+    )
+    assert.equal(store.getWorkflow(workflow.id)?.latestVersion, 3)
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
@@ -1781,13 +1927,18 @@ test('store: init migrates v7 workflow definitions to v8 and normalizes legacy k
       logger: { info: (message) => logged.push(message) },
     }).init()
 
-    // 工作流定义：name 改名为 id，值不变；assistant 值原样保留。
+    // 旧内嵌快照迁成版本文件，记录本身改写成不含 versions 的新形状。
     const migrated = domain.table('workflows').get('wf-1')
+    assert.equal(migrated.versions, undefined, '记录不应再内嵌版本快照')
+    const versionDir = path.join(dataDir, 'workflows', 'wf-1', 'versions')
+    assert.deepEqual((await fs.readdir(versionDir)).sort(), ['1.json', '2.json'])
+
+    // 工作流定义：name 改名为 id，值不变；assistant 值原样保留。
     for (const version of ['1', '2']) {
-      const stored = migrated.versions[version].definition
-      assert.equal(stored.version, 8)
-      assert.deepEqual(stored.positions[0].executor, { kind: 'worker', id: '产品经理' })
-      assert.equal(stored.positions[3].taskTypes[0].assistant, '沟通助理')
+      const stored = JSON.parse(await fs.readFile(path.join(versionDir, `${version}.json`), 'utf8'))
+      assert.equal(stored.definition.version, 8)
+      assert.deepEqual(stored.definition.positions[0].executor, { kind: 'worker', id: '产品经理' })
+      assert.equal(stored.definition.positions[3].taskTypes[0].assistant, '沟通助理')
     }
     assert.ok(
       logged.some((message) =>
@@ -1825,6 +1976,252 @@ test('store: init migrates v7 workflow definitions to v8 and normalizes legacy k
       secondLog.some((message) => message.includes('to v8')),
       false,
     )
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: init migrates legacy embedded versions into files exactly once', async () => {
+  const dataDir = await makeDataDir()
+  try {
+    const domain = new FakeDomain()
+    const definition = legacyDefinition()
+    await domain.table('workflows').put('wf-legacy', {
+      id: 'wf-legacy',
+      name: '研发交付',
+      description: '',
+      status: 'active',
+      latestVersion: 2,
+      versions: {
+        1: { version: 1, definition, createdAt: 't' },
+        2: { version: 2, definition: clone(definition), createdAt: 't2' },
+      },
+      jobSeq: 0,
+      createdAt: 't',
+      updatedAt: 't',
+    })
+    const first = new WorkflowStore({ domain, dataDir })
+    await first.init()
+
+    const versionDir = path.join(dataDir, 'workflows', 'wf-legacy', 'versions')
+    assert.deepEqual((await fs.readdir(versionDir)).sort(), ['1.json', '2.json'])
+    assert.equal(domain.table('workflows').get('wf-legacy').versions, undefined)
+    assert.equal(
+      first.readWorkflowVersion('wf-legacy')?.versionRecord.definition.version,
+      8,
+      'v7 快照在迁移时升到 v8',
+    )
+    const snapshot = await fs.readFile(path.join(versionDir, '1.json'), 'utf8')
+
+    // 幂等：第二次打开不再写记录，也不再改写版本文件。
+    const writes = domain.table('workflows').writeCount
+    const second = new WorkflowStore({ domain, dataDir })
+    await second.init()
+    assert.equal(domain.table('workflows').writeCount, writes)
+    assert.equal(await fs.readFile(path.join(versionDir, '1.json'), 'utf8'), snapshot)
+    assert.deepEqual(
+      second.listWorkflowVersions('wf-legacy').map((record) => record.version),
+      [1, 2],
+    )
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: init recovers latestVersion from version files newer than the record', async () => {
+  const dataDir = await makeDataDir()
+  try {
+    const domain = new FakeDomain()
+    // 模拟「版本文件已写、记录没来得及更新」的崩溃中间态：latestVersion=1，磁盘上已有 1、2。
+    await domain.table('workflows').put('wf-1', {
+      id: 'wf-1',
+      name: '研发交付',
+      description: '',
+      status: 'active',
+      latestVersion: 1,
+      jobSeq: 0,
+      createdAt: 't',
+      updatedAt: 't',
+    })
+    await writeWorkflowVersionFile(dataDir, 'wf-1', {
+      version: 1,
+      definition: sampleDefinition(),
+      createdAt: 't',
+    })
+    await writeWorkflowVersionFile(dataDir, 'wf-1', {
+      version: 2,
+      definition: { ...sampleDefinition(), name: '研发交付 v2' },
+      createdAt: 't2',
+    })
+
+    const first = new WorkflowStore({ domain, dataDir })
+    await first.init()
+    assert.equal(first.getWorkflow('wf-1')?.latestVersion, 2, '记录追平磁盘上的最大版本')
+    assert.equal(first.getWorkflow('wf-1')?.updatedAt, 't', '自愈不算编辑，不改 updatedAt')
+
+    // 自愈后可以继续升版；否则会永久撞在已存在的 2.json 上。
+    const saved = await first.saveWorkflowVersion('wf-1', {
+      ...sampleDefinition(),
+      name: '研发交付 v3',
+    })
+    assert.equal(saved.latestVersion, 3)
+    assert.equal(first.readWorkflowVersion('wf-1', 3)?.versionRecord.definition.name, '研发交付 v3')
+
+    // 幂等：第二次打开不再写 workflows 表。
+    const writes = domain.table('workflows').writeCount
+    const second = new WorkflowStore({ domain, dataDir })
+    await second.init()
+    assert.equal(domain.table('workflows').writeCount, writes)
+    assert.equal(second.getWorkflow('wf-1')?.latestVersion, 3)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: a failed version migration keeps the record and throws', async () => {
+  const dataDir = await makeDataDir()
+  try {
+    // 让 <dataDir>/workflows 是一个普通文件：建版本目录必然失败。
+    await fs.writeFile(path.join(dataDir, 'workflows'), 'not a directory', 'utf8')
+    const domain = new FakeDomain()
+    await domain.table('workflows').put('wf-1', {
+      id: 'wf-1',
+      name: '研发交付',
+      description: '',
+      status: 'active',
+      latestVersion: 1,
+      versions: { 1: { version: 1, definition: sampleDefinition(), createdAt: 't' } },
+      jobSeq: 0,
+      createdAt: 't',
+      updatedAt: 't',
+    })
+    await assert.rejects(
+      () => new WorkflowStore({ domain, dataDir }).init(),
+      /could not migrate version 1 of wf-1/u,
+    )
+    assert.ok(domain.table('workflows').get('wf-1').versions, '写文件失败时记录保持原样')
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: new job records omit the definition and hydrate it from the locked version', async () => {
+  const { store, domain, dataDir } = await makeStore()
+  try {
+    const workflow = await store.createWorkflow({
+      name: '研发交付',
+      description: '',
+      definition: sampleDefinition(),
+    })
+    await store.insertJob(
+      jobFixture({
+        id: 'job-hydrate',
+        workflowId: workflow.id,
+        workflowVersion: 1,
+        definition: sampleDefinition(),
+      }),
+    )
+    // 落盘记录不带 definition：只留 workflowId + workflowVersion。
+    assert.equal('definition' in domain.table('jobs').get('job-hydrate'), false)
+
+    const read = store.getJob('job-hydrate')
+    assert.ok(read, '定义按锁定版本补水')
+    assert.deepEqual(read.definition, sampleDefinition())
+    assert.deepEqual(
+      store.listJobs(workflow.id).map((job) => job.id),
+      ['job-hydrate'],
+    )
+    assert.deepEqual(
+      store.allJobs().map((job) => job.id),
+      ['job-hydrate'],
+    )
+
+    const updated = await store.updateJob('job-hydrate', (current) => {
+      assert.deepEqual(current.definition, sampleDefinition(), '更新函数拿到补水后的定义')
+      return { ...current, status: 'completed', finishedAt: 't' }
+    })
+    assert.equal(updated.status, 'completed')
+    assert.deepEqual(updated.definition, sampleDefinition())
+    assert.equal('definition' in domain.table('jobs').get('job-hydrate'), false)
+
+    // 工作流升版后，旧作业仍读它锁定的那个版本。
+    await store.saveWorkflowVersion(workflow.id, { ...sampleDefinition(), name: '研发交付 v2' })
+    assert.equal(store.getJob('job-hydrate')?.definition.name, '研发交付')
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: an embedded legacy job definition wins over the locked version', async () => {
+  const { store, domain, dataDir } = await makeStore()
+  try {
+    const workflow = await store.createWorkflow({
+      name: '研发交付',
+      description: '',
+      definition: sampleDefinition(),
+    })
+    const legacy = legacyDefinition()
+    // 旧记录直接落表（新写入会剥离 definition）。
+    await domain.table('jobs').put(
+      'job-legacy',
+      jobFixture({
+        id: 'job-legacy',
+        workflowId: workflow.id,
+        workflowVersion: 1,
+        definition: legacy,
+      }),
+    )
+    assert.equal(store.getJob('job-legacy')?.definition.version, 7, '内嵌定义优先')
+    const updated = await store.updateJob('job-legacy', (current) => ({
+      ...current,
+      status: 'completed',
+    }))
+    assert.equal(updated.definition.version, 7)
+    // 更新旧记录时不丢掉它的内嵌快照。
+    assert.equal(domain.table('jobs').get('job-legacy').definition.version, 7)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('store: init warns and skips a job whose workflow version is missing', async () => {
+  const dataDir = await makeDataDir()
+  try {
+    const domain = new FakeDomain()
+    await domain.table('workflows').put('wf-1', {
+      id: 'wf-1',
+      name: '研发交付',
+      description: '',
+      status: 'active',
+      latestVersion: 1,
+      jobSeq: 0,
+      createdAt: 't',
+      updatedAt: 't',
+    })
+    await domain.table('jobs').put(
+      'job-lost',
+      jobFixture({
+        id: 'job-lost',
+        workflowId: 'wf-1',
+        workflowVersion: 1,
+        definition: undefined,
+      }),
+    )
+    const warnings = []
+    const store = new WorkflowStore({
+      domain,
+      dataDir,
+      logger: { warn: (message) => warnings.push(message) },
+    })
+    await store.init()
+    assert.ok(
+      warnings.some((message) =>
+        /job job-lost points to a missing workflow version/u.test(message),
+      ),
+      `should warn about the missing version, got: ${warnings.join('\n')}`,
+    )
+    assert.equal(store.getJob('job-lost'), undefined)
+    assert.deepEqual(store.allJobs(), [])
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }

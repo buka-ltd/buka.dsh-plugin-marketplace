@@ -10,7 +10,7 @@
 import { clipUtf8 } from '../attachments/index.ts'
 import { findChannel } from '../definition/validate.ts'
 import { deliveryWorkerRef, executorRef } from '../domain/identity.ts'
-import { TASK_STATUSES } from '../domain/status.ts'
+import { isOpenTaskStatus, TASK_STATUSES } from '../domain/status.ts'
 import type {
   AttachmentRecord,
   AttemptRecord,
@@ -242,6 +242,9 @@ export function taskDetail(input: TaskDetailInput): Record<string, unknown> {
 /**
  * 作业摘要（工作流详情里的作业列表）。
  *
+ * `activeTasks` 是非终态任务（`pending` / `ready` / `running`）的轻量投影，
+ * 让列表页不必为每条作业再拉一次任务详情；顺序与 `listTasks` 一致。
+ *
  * @param job 作业
  * @param tasks 作业任务
  * @param availability 派生的可用性（缺引用时页面标不可用）
@@ -261,6 +264,16 @@ export function jobSummary(
     definitionVersion: job.definition.version,
     delivery: job.delivery,
     taskCounts: countTasks(tasks),
+    activeTasks: tasks
+      .filter((task) => isOpenTaskStatus(task.status))
+      .map((task) => ({
+        id: task.id,
+        position: task.position,
+        type: task.type,
+        typeLabel: taskTypeLabel(job.definition, task.type),
+        status: task.status,
+        createdAt: task.createdAt,
+      })),
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     ...(availability === undefined ? {} : { availability }),

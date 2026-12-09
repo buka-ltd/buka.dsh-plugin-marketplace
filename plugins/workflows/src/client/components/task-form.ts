@@ -36,6 +36,8 @@ export function renderTaskForm(
         values: form.values,
         onChange: actions.setTaskField,
         idPrefix: `buka-workflows-task-${task.id}`,
+        // 动作表单的字段是处理意见 / 说明，用多行输入框让人能写完整。
+        preferTextarea: true,
       }),
     )
   } else if (typed !== null) {
@@ -64,7 +66,7 @@ export function renderTaskForm(
       h('textarea', {
         id: `buka-workflows-task-${task.id}-text`,
         className: 'buka-workflows-textarea',
-        rows: 2,
+        rows: 4,
         value: form.text,
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) =>
           actions.setTaskText(event.target.value),

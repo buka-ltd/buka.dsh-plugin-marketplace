@@ -41,6 +41,9 @@ export const JOB_START_ROUTE = '/workflow/job/start'
 /** 作业动作：cancel / retry-delivery。 */
 export const JOB_ACTION_ROUTE = '/workflow/job/action'
 
+/** 归档作业创建的全部会话：archived / skipped / failed 分开返回。 */
+export const JOB_ARCHIVE_ROUTE = '/workflow/job/archive'
+
 /** 重启失败作业：failed（从失败位置）/ scratch（从头开始）。 */
 export const JOB_RESTART_ROUTE = '/workflow/job/restart'
 
@@ -238,6 +241,19 @@ export interface WorkflowSummary {
   availability?: WorkerAvailability
 }
 
+/** 作业里一条正在执行或等待执行的任务（列表页 chip 用）。 */
+export interface JobActiveTask {
+  id: string
+  /** 岗位 id；开始 / 结束任务是 `start` / `end`。 */
+  position?: string
+  /** 任务类型 id。 */
+  type?: string
+  /** 任务类型展示名。 */
+  typeLabel?: string
+  status?: string
+  createdAt?: string
+}
+
 /** 作业列表里的一条。 */
 export interface JobSummary {
   id: string
@@ -249,6 +265,8 @@ export interface JobSummary {
   definitionVersion?: number
   delivery?: DeliveryRule
   taskCounts?: Partial<Record<TaskStatus, number>>
+  /** 正在执行或等待执行的任务；已完成的不在其中。旧 Host 不返回。 */
+  activeTasks?: JobActiveTask[]
   createdAt?: string
   updatedAt?: string
   availability?: WorkerAvailability
@@ -542,6 +560,8 @@ export interface PageState {
   /** 作业附件库；进入产出视图时读取。 */
   attachments: Loadable<AttachmentMeta[]>
   taskId: string | null
+  /** 任务抽屉所属作业：从作业列表打开时记下它，不在作业路由也能取数。 */
+  taskJobId: string | null
   task: Loadable<TaskDetail>
   taskForm: TaskFormState
   newJob: NewJobState

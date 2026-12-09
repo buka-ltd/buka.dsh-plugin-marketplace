@@ -9,13 +9,7 @@ import type React from 'react'
 
 import { h } from '../element.ts'
 import { formatBytes, formatTime } from '../format.ts'
-import {
-  assetGroups,
-  currentDefinition,
-  currentJobDefinition,
-  jobTasks,
-  mergedDefinition,
-} from '../model.ts'
+import { assetGroups, jobPinnedDefinition, jobTasks } from '../model.ts'
 import type { AppContext } from '../page-context.ts'
 import { attachmentUrl } from '../request.ts'
 import type { AttachmentMeta } from '../types.ts'
@@ -31,7 +25,7 @@ export function renderJobOutputs(page: AppContext): React.ReactElement {
   if (loaded.status !== 'ready' && loaded.data === null) return renderLoading(page)
   const items = loaded.data ?? []
   if (items.length === 0) return renderEmpty(t('outputsEmpty'), t('outputsEmptyHint'))
-  const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state))
+  const definition = jobPinnedDefinition(state)
   const tasks = jobTasks(state)
   const groups = assetGroups(items, tasks, definition, {
     start: t('boardStart'),

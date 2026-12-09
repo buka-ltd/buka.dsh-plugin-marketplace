@@ -11,14 +11,7 @@ import type React from 'react'
 import { executorAvatarId, renderAvatar } from '../avatars.ts'
 import { ClientModal, h } from '../element.ts'
 import { errorTextOf, formatBytes, formatTime } from '../format.ts'
-import {
-  currentDefinition,
-  currentJobDefinition,
-  isHumanTask,
-  mergedDefinition,
-  positionsOf,
-  taskTypeOf,
-} from '../model.ts'
+import { isHumanTask, jobPinnedDefinition, positionsOf, taskTypeOf } from '../model.ts'
 import type { AppContext } from '../page-context.ts'
 import { attachmentUrl } from '../request.ts'
 import type { Attempt, JsonSchema, TaskDetail } from '../types.ts'
@@ -97,10 +90,7 @@ function taskMeta(page: AppContext, task: TaskDetail): string {
 /** 任务岗位对应的执行者头像。 */
 function executorAvatar(page: AppContext, task: TaskDetail): string | undefined {
   if (task.position === undefined || task.position === '') return undefined
-  const definition = mergedDefinition(
-    currentJobDefinition(page.state),
-    currentDefinition(page.state),
-  )
+  const definition = jobPinnedDefinition(page.state)
   const position = positionsOf(definition).find((item) => item.id === task.position)
   return executorAvatarId(position?.executor)
 }
@@ -343,7 +333,7 @@ function actionButtons(page: AppContext, allowed: string[]): React.ReactElement[
 /** 结束任务的交付物：置顶，并跳过重复的「任务输入」。 */
 function renderFinalDeliverable(page: AppContext, task: TaskDetail): React.ReactElement {
   const { t, state } = page
-  const endSchema = currentJobDefinition(state)?.end?.content
+  const endSchema = jobPinnedDefinition(state)?.end?.content
   return renderSection(
     t('finalDeliverableTitle'),
     h(

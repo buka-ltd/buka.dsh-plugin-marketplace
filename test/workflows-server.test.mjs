@@ -20,7 +20,7 @@ import {
 } from '../plugins/workflows/src/attachments/index.ts'
 import { START_TASK_ID, startTaskId } from '../plugins/workflows/src/domain/ids.ts'
 import { taskSessionTitle } from '../plugins/workflows/src/domain/title.ts'
-import { WorkflowEngine } from '../plugins/workflows/src/engine/engine.ts'
+import { summarizeInput, WorkflowEngine } from '../plugins/workflows/src/engine/engine.ts'
 import { registerWorkflowRoutes } from '../plugins/workflows/src/routes/index.ts'
 import { WorkflowStore } from '../plugins/workflows/src/store/index.ts'
 import { toV9 } from './workflows-fixture-v7.mjs'
@@ -694,6 +694,9 @@ async function setup(definition, overrides = {}) {
       ? {}
       : { worktreeAvailable: overrides.worktreeAvailable }),
     ...(overrides.retireGraceMs === undefined ? {} : { retireGraceMs: overrides.retireGraceMs }),
+    ...(overrides.archiveSessions === undefined
+      ? {}
+      : { archiveSessions: overrides.archiveSessions }),
   })
   await engine.start()
   const workflow = await engine.saveWorkflow({ definition })
@@ -1140,7 +1143,8 @@ test('engine: a v7 job snapshot stays readable and keeps advancing with name fal
       finishedAt: null,
     }
     await store.ensureJobDirectories(job.id)
-    await store.insertJob(job)
+    // 旧记录内嵌 v7 定义：直接落表（新写入路径会剥离 definition）。
+    await domain.table('jobs').put(job.id, job)
     await store.insertTask({
       id: START_TASK_ID,
       jobId: job.id,
@@ -1235,6 +1239,7 @@ test('engine: a v7 job snapshot stays readable and keeps advancing with name fal
 /** 直接写入一条运行中的作业与一张就绪任务：用于旧快照与手改数据。 */
 let injectedJobSeq = 0
 async function insertReadyJob(
+  domain,
   store,
   { definition, content = { requirement: '旧作业' }, taskContent = content },
 ) {
@@ -1260,7 +1265,8 @@ async function insertReadyJob(
     finishedAt: null,
   }
   await store.ensureJobDirectories(job.id)
-  await store.insertJob(job)
+  // 旧记录内嵌定义：直接落表（新写入路径会剥离 definition）。
+  await domain.table('jobs').put(job.id, job)
   await store.insertTask({
     id: START_TASK_ID,
     jobId: job.id,
@@ -1769,7 +1775,7 @@ test('engine: a v8 plan-mode snapshot keeps the old single-message delivery', as
     const definition = simpleDevDefinition()
     definition.version = 8
     definition.positions[0].taskTypes[0].plan = true
-    const { task } = await insertReadyJob(store, { definition })
+    const { task } = await insertReadyJob(domain, store, { definition })
 
     await engine.start()
     await waitFor(() => workers.dispatched.length === 1)
@@ -1804,7 +1810,7 @@ test('engine: a task whose definition path is missing at run time fails with the
     const definition = simpleDevDefinition()
     definition.positions[0].taskTypes[0].definition = '需求：{{content.requirement}}'
     // 手改过的任务内容缺必填字段：保存校验拦不住，运行时按任务失败处理。
-    const { task } = await insertReadyJob(store, { definition, taskContent: {} })
+    const { task } = await insertReadyJob(domain, store, { definition, taskContent: {} })
 
     await engine.start()
     await waitFor(() => store.getTask(task.id).status === 'failed')
@@ -2753,7 +2759,7 @@ test('engine: giving up a failed task still ends the job as failed', async () =>
   const env = await setup(simpleDevDefinition())
   try {
     const now = new Date().toISOString()
-    const job = await insertJobWithTasks(env.store, {
+    const job = await insertJobWithTasks(env.domain, env.store, {
       id: 'job-abandoned',
       seq: 62,
       workflowId: env.workflowId,
@@ -2912,7 +2918,7 @@ test('engine: restarting unblocks blocked tasks once their dependencies recover,
   try {
     const failedAt = new Date().toISOString()
     const worker = { kind: 'worker', id: '软件工程师', driver: 'agent' }
-    const job = await insertJobWithTasks(env.store, {
+    const job = await insertJobWithTasks(env.domain, env.store, {
       id: 'job-blocked',
       seq: 60,
       workflowId: env.workflowId,
@@ -3022,7 +3028,7 @@ test('engine: restart options are unavailable for non-failed jobs and when no fa
     assert.deepEqual(detail.restart.scratch, { available: false, reason: 'job-not-failed' })
     await assert.rejects(() => env.engine.restartJob(running.id, 'failed'), /only failed jobs/u)
 
-    const failed = await insertJobWithTasks(env.store, {
+    const failed = await insertJobWithTasks(env.domain, env.store, {
       id: 'job-no-failed-task',
       seq: 61,
       workflowId: env.workflowId,
@@ -3629,6 +3635,7 @@ test('routes: registers the contract paths and answers the workflow list', async
       '/workflow/job',
       '/workflow/job/action',
       '/workflow/job/restart',
+      '/workflow/job/archive',
       '/workflow/task',
       '/workflow/task/action',
       '/workflow/attachments',
@@ -3775,6 +3782,7 @@ function parallelBranchesDefinition() {
 
 /** 插一个带指定任务的 running 作业（任务直接构建，不经过调度）。 */
 async function insertJobWithTasks(
+  domain,
   store,
   { id, seq, definition, tasks, workflowId = 'wf-availability' },
 ) {
@@ -3798,7 +3806,8 @@ async function insertJobWithTasks(
     finishedAt: null,
   }
   await store.ensureJobDirectories(job.id)
-  await store.insertJob(job)
+  // 手改数据内嵌定义：直接落表（新写入路径会剥离 definition）。
+  await domain.table('jobs').put(job.id, job)
   await store.insertTask({
     id: START_TASK_ID,
     jobId: job.id,
@@ -3925,7 +3934,8 @@ test('engine: a workflow referencing a deleted worker derives unavailable, block
 
 test('engine: workerUsage lists running jobs, workflows and finished job count', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buka-workflows-usage-'))
-  const store = new WorkflowStore({ domain: new FakeDomain(), dataDir })
+  const domain = new FakeDomain()
+  const store = new WorkflowStore({ domain, dataDir })
   await store.init()
   const workers = makeWorkers()
   const engine = new WorkflowEngine({
@@ -3946,7 +3956,7 @@ test('engine: workerUsage lists running jobs, workflows and finished job count',
     })
 
     // 一个引用同一标识符的已结束作业，与一个交回方式点名助理的已结束作业。
-    const finished = await insertJobWithTasks(store, {
+    const finished = await insertJobWithTasks(domain, store, {
       id: 'job-finished',
       seq: 9,
       definition: simpleDevDefinition(),
@@ -3959,7 +3969,7 @@ test('engine: workerUsage lists running jobs, workflows and finished job count',
     }))
     const deliveryOnlyDefinition = simpleDevDefinition()
     deliveryOnlyDefinition.positions[0].executor = { kind: 'human' }
-    const delivered = await insertJobWithTasks(store, {
+    const delivered = await insertJobWithTasks(domain, store, {
       id: 'job-delivered',
       seq: 10,
       definition: deliveryOnlyDefinition,
@@ -3995,11 +4005,12 @@ test('engine: workerUsage lists running jobs, workflows and finished job count',
 
 test('engine: a task with a deleted executor fails with the identifier, retries, and other branches keep running', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buka-workflows-missing-dispatch-'))
-  const store = new WorkflowStore({ domain: new FakeDomain(), dataDir })
+  const domain = new FakeDomain()
+  const store = new WorkflowStore({ domain, dataDir })
   await store.init()
   const options = makeOptions(dataDir)
   const definition = parallelBranchesDefinition()
-  const job = await insertJobWithTasks(store, {
+  const job = await insertJobWithTasks(domain, store, {
     id: 'job-missing',
     seq: 1,
     definition,
@@ -4081,5 +4092,307 @@ test('engine: a task with a deleted executor fails with the identifier, retries,
   } finally {
     engine?.dispose()
     await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 作业摘要 activeTasks / 输入摘要 / 归档
+// ---------------------------------------------------------------------------
+
+test('engine: job summaries project the non-terminal tasks as activeTasks', async () => {
+  const env = await setup(simpleDevDefinition())
+  try {
+    const timestamp = new Date().toISOString()
+    const job = {
+      id: 'job-active-tasks',
+      seq: 90,
+      workflowId: env.workflowId,
+      workflowVersion: 1,
+      workflowName: '简单研发',
+      workflowDescription: '',
+      status: 'running',
+      starter: { kind: 'human' },
+      input: { requirement: 'x' },
+      delivery: { kind: 'starter' },
+      inputSummary: 'x',
+      error: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      finishedAt: null,
+    }
+    await env.store.insertJob(job)
+    /** 一条作业任务：默认是待派发的开发者任务。 */
+    const task = (overrides) => ({
+      id: 'task-1',
+      jobId: job.id,
+      position: 'dev',
+      type: 'dev.implement',
+      channel: 'start.dev',
+      content: { requirement: 'x' },
+      deps: [],
+      status: 'pending',
+      createdBy: null,
+      assignee: { kind: 'worker', id: '软件工程师', driver: 'agent' },
+      claimant: null,
+      attemptIds: [],
+      result: null,
+      error: null,
+      createdAt: timestamp,
+      startedAt: null,
+      finishedAt: null,
+      updatedAt: timestamp,
+      ...overrides,
+    })
+    await env.store.insertTask(
+      task({ id: 'task-done', status: 'completed', createdAt: '2026-01-01T00:00:01.000Z' }),
+    )
+    await env.store.insertTask(
+      task({ id: 'task-pending', status: 'pending', createdAt: '2026-01-01T00:00:02.000Z' }),
+    )
+    await env.store.insertTask(
+      task({ id: 'task-ready', status: 'ready', createdAt: '2026-01-01T00:00:03.000Z' }),
+    )
+    await env.store.insertTask(
+      task({ id: 'task-running', status: 'running', createdAt: '2026-01-01T00:00:04.000Z' }),
+    )
+    await env.store.insertTask(
+      task({ id: 'task-blocked', status: 'blocked', createdAt: '2026-01-01T00:00:05.000Z' }),
+    )
+
+    const expected = [
+      {
+        id: 'task-pending',
+        position: 'dev',
+        type: 'dev.implement',
+        typeLabel: '开发',
+        status: 'pending',
+        createdAt: '2026-01-01T00:00:02.000Z',
+      },
+      {
+        id: 'task-ready',
+        position: 'dev',
+        type: 'dev.implement',
+        typeLabel: '开发',
+        status: 'ready',
+        createdAt: '2026-01-01T00:00:03.000Z',
+      },
+      {
+        id: 'task-running',
+        position: 'dev',
+        type: 'dev.implement',
+        typeLabel: '开发',
+        status: 'running',
+        createdAt: '2026-01-01T00:00:04.000Z',
+      },
+    ]
+    const summaries = await env.engine.listJobSummaries(env.workflowId)
+    const summary = summaries.find((entry) => entry.id === job.id)
+    assert.ok(summary, 'the injected job is listed')
+    assert.deepEqual(summary.activeTasks, expected, 'only non-terminal tasks, in listTasks order')
+
+    const detail = await env.engine.readWorkflowDetail(env.workflowId)
+    const listed = detail.jobs.find((entry) => entry.id === job.id)
+    assert.deepEqual(listed.activeTasks, expected, 'the workflow detail uses the same projection')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('engine: summarizeInput keeps one readable line and never dumps JSON', () => {
+  assert.equal(summarizeInput({ request: '  做个页面  ' }), '做个页面')
+  assert.equal(summarizeInput({ request: '', requirement: '需求 A', summary: '摘要 B' }), '需求 A')
+  assert.equal(summarizeInput({ foo: 'bar', request: 42 }), 'bar')
+  assert.equal(summarizeInput({ request: null, requirement: 1 }), '')
+  assert.equal(summarizeInput({ nested: { a: 1 }, tags: [1, 2] }), '')
+  assert.equal(summarizeInput({ request: { nested: true }, note: '一句话' }), '一句话')
+  assert.equal(summarizeInput('直接给字符串'), '直接给字符串')
+  assert.equal(summarizeInput([1, 2, 3]), '')
+  assert.equal(summarizeInput(42), '')
+  assert.equal(summarizeInput(true), '')
+  assert.equal(summarizeInput(null), '')
+  // 对象输入不会被 JSON.stringify：摘要里不出现花括号 / 方括号 / 引号。
+  for (const input of [{ request: '做个页面' }, { nested: { a: 1 }, note: '**记一笔**' }]) {
+    assert.doesNotMatch(summarizeInput(input), /[{}[\]"]/u)
+  }
+  // 长字符串按 240 字节截断（中文 3 字节 / 字）。
+  const clipped = summarizeInput('甲'.repeat(300))
+  assert.equal(Buffer.byteLength(clipped, 'utf8') <= 240, true)
+  assert.equal(clipped.length, 80)
+})
+
+test('engine: archiving a job archives every session and reports skipped / failed ones', async () => {
+  const calls = []
+  const archiveSessions = async (sessionId) => {
+    calls.push(sessionId)
+    if (sessionId === 'session-skip') {
+      const error = new Error('unknown session')
+      error.name = 'WorkspaceUnknownSessionError'
+      throw error
+    }
+    if (sessionId === 'session-fail') throw new Error('boom')
+  }
+  const env = await setup(simpleDevDefinition(), { archiveSessions })
+  try {
+    const job = await env.engine.createJobFromHuman({
+      workflowId: env.workflowId,
+      content: { requirement: 'x' },
+    })
+    await waitFor(() => env.workers.dispatched.length === 1)
+    await env.engine.cancelJob(job.id)
+    const dev = env.store.listTasks(job.id).find((task) => task.position === 'dev')
+    assert.ok(dev, 'the dev task exists')
+    /** 一条已结束的执行记录；会话 id 用来观察归档调用。 */
+    const attempt = (id, sessionId, startedAt) => ({
+      id,
+      jobId: job.id,
+      taskId: dev.id,
+      sessionId,
+      startSeq: 0,
+      status: 'failed',
+      stopReason: null,
+      error: null,
+      promptFile: null,
+      startedAt,
+      finishedAt: startedAt,
+    })
+    await env.store.insertAttempt(attempt('att-skip', 'session-skip', '2999-01-01T00:00:01.000Z'))
+    await env.store.insertAttempt(attempt('att-fail', 'session-fail', '2999-01-01T00:00:02.000Z'))
+    // 重复会话：只归档一次。
+    await env.store.insertAttempt(
+      attempt('att-skip-dup', 'session-skip', '2999-01-01T00:00:03.000Z'),
+    )
+
+    const outcome = await env.engine.archiveJob(job.id)
+    const devSession = env.workers.dispatched[0].sessionId
+    assert.deepEqual(outcome.archived, [devSession])
+    assert.deepEqual(outcome.skipped, ['session-skip'], 'unknown sessions are skipped, not failed')
+    assert.deepEqual(outcome.failed, [{ sessionId: 'session-fail', message: 'boom' }])
+    assert.deepEqual(calls, [devSession, 'session-skip', 'session-fail'], 'deduplicated, in order')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('engine: archiving rejects running jobs, missing services and unknown jobs', async () => {
+  const env = await setup(simpleDevDefinition())
+  try {
+    await assert.rejects(
+      () => env.engine.archiveJob('job-missing'),
+      (error) => error.name === 'WorkflowError' && error.code === 'not-found',
+    )
+    const running = await env.engine.createJobFromHuman({
+      workflowId: env.workflowId,
+      content: { requirement: 'x' },
+    })
+    await waitFor(() => env.workers.dispatched.length === 1)
+    await assert.rejects(
+      () => env.engine.archiveJob(running.id),
+      (error) => error.name === 'WorkflowError' && error.code === 'job-not-archivable',
+    )
+    await env.engine.cancelJob(running.id)
+    // 宿主没提供工作区注册表：已结束但引用了会话的作业报 archive-unavailable。
+    await assert.rejects(
+      () => env.engine.archiveJob(running.id),
+      (error) => error.name === 'WorkflowError' && error.code === 'archive-unavailable',
+    )
+
+    // 没有引用任何会话的作业：直接返回空结果，不要求归档服务。
+    const timestamp = new Date().toISOString()
+    await env.store.insertJob({
+      id: 'job-quiet',
+      seq: 91,
+      workflowId: env.workflowId,
+      workflowVersion: 1,
+      workflowName: '简单研发',
+      workflowDescription: '',
+      status: 'completed',
+      starter: { kind: 'human' },
+      input: { requirement: 'x' },
+      delivery: { kind: 'starter' },
+      inputSummary: 'x',
+      error: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      finishedAt: timestamp,
+    })
+    assert.deepEqual(await env.engine.archiveJob('job-quiet'), {
+      archived: [],
+      skipped: [],
+      failed: [],
+    })
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('routes: POST job/archive validates the id and maps archive errors to 409', async () => {
+  const env = await setup(simpleDevDefinition())
+  try {
+    const registered = []
+    const webCtx = {
+      webServer: {
+        register(route) {
+          registered.push(route)
+          return () => {}
+        },
+      },
+      connection: { requestRejection: () => undefined },
+      effect: (fn) => fn(),
+      logger: undefined,
+    }
+    registerWorkflowRoutes({
+      ctx: {
+        inject(_names, callback) {
+          callback(webCtx)
+        },
+      },
+      ready: async () => env.engine,
+    })
+    const archiveRoute = registered.find((entry) => entry.path === '/workflow/job/archive')
+    assert.ok(archiveRoute, 'the archive route is registered')
+
+    /** 发一个 JSON POST。 */
+    const post = async (body) => {
+      const text = JSON.stringify(body)
+      const req = {
+        method: 'POST',
+        url: '/workflow/job/archive',
+        headers: { 'content-type': 'application/json' },
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(text)
+        },
+        resume() {},
+      }
+      const res = {
+        statusCode: 200,
+        headers: {},
+        setHeader(name, value) {
+          this.headers[name] = value
+        },
+        end(value) {
+          this.body = value
+        },
+      }
+      await archiveRoute.handler(req, res)
+      return { status: res.statusCode, payload: JSON.parse(res.body) }
+    }
+
+    const job = await env.engine.createJobFromHuman({
+      workflowId: env.workflowId,
+      content: { requirement: 'x' },
+    })
+    let response = await post({ jobId: job.id })
+    assert.equal(response.status, 409)
+    assert.equal(response.payload.code, 'job-not-archivable')
+
+    response = await post({})
+    assert.equal(response.status, 400)
+    assert.equal(response.payload.code, 'invalid-id')
+
+    response = await post({ jobId: 'job-missing' })
+    assert.equal(response.status, 404)
+    assert.equal(response.payload.code, 'not-found')
+  } finally {
+    await env.cleanup()
   }
 })

@@ -29,6 +29,7 @@ export function createInitialState(): PageState {
     nodeTasks: null,
     attachments: { status: 'idle', data: null, error: null },
     taskId: null,
+    taskJobId: null,
     task: { status: 'idle', data: null, error: null },
     taskForm: { action: null, values: {}, text: '', error: null, submitting: false },
     newJob: {

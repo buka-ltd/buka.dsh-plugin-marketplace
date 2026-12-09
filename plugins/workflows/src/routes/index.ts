@@ -46,6 +46,7 @@ const ROUTES = {
   job: '/workflow/job',
   jobAction: '/workflow/job/action',
   jobRestart: '/workflow/job/restart',
+  jobArchive: '/workflow/job/archive',
   task: '/workflow/task',
   taskAction: '/workflow/task/action',
   attachments: '/workflow/attachments',
@@ -72,6 +73,8 @@ function statusForError(error: unknown): number {
       case 'no-failed-tasks':
       case 'start-task-failed':
       case 'definition-outdated':
+      case 'job-not-archivable':
+      case 'archive-unavailable':
         return 409
       default:
         return 400
@@ -261,6 +264,23 @@ export function registerWorkflowRoutes({ ctx, ready }: WorkflowRouteDeps): void 
         seq: outcome.job.seq,
         sourceJobId: outcome.source.id,
         sourceSeq: outcome.source.seq,
+      })
+    })
+
+    route(ROUTES.jobArchive, async (req, res) => {
+      if (req.method !== 'POST') return sendMethodNotAllowed(res, 'POST')
+      const body = await readJsonBody(req, res)
+      if (body === undefined) return
+      const record = body as Record<string, unknown>
+      const jobId = typeof record.jobId === 'string' ? record.jobId.trim() : ''
+      if (jobId === '') return sendError(res, 400, 'invalid-id', 'jobId is required')
+      const engine = await ready()
+      const outcome = await engine.archiveJob(jobId)
+      sendJson(res, 200, {
+        ok: true,
+        archived: outcome.archived,
+        skipped: outcome.skipped,
+        failed: outcome.failed,
       })
     })
 

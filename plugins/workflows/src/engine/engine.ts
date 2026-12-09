@@ -100,6 +100,7 @@ import type {
   AgentPresetsServiceLike,
   EngineDeps,
   JobModeTarget,
+  SessionArchiveRegistryLike,
   TurnSnapshot,
   WorkerHandleLike,
   WorkersServiceLike,
@@ -130,6 +131,18 @@ const RETIRE_GRACE_MS = 5 * 60_000
  */
 function isSupportedJobDefinitionVersion(version: number): boolean {
   return version >= 7 && version <= DEFINITION_VERSION
+}
+
+/**
+ * 判断错误是否是宿主「不认识这个会话」。
+ *
+ * 工作区注册表的 `WorkspaceUnknownSessionError` 表示会话既不在运行也不在持久化
+ * 存储里；归档时视为已经不存在（skipped），不算失败。不 import 宿主的错误类，
+ * 避免把插件绑死在某个 DSH 版本上。
+ */
+function isUnknownSessionError(error: unknown): boolean {
+  const name = error instanceof Error ? error.name : (error as { name?: unknown } | null)?.name
+  return name === 'WorkspaceUnknownSessionError'
 }
 
 /** 一次等待中的执行。 */
@@ -188,6 +201,16 @@ export type SavedWorkflow = WorkflowRecord & {
   readonly warnings: readonly DefinitionIssue[]
 }
 
+/** 归档一个作业引用过的会话的结果。 */
+export interface JobArchiveOutcome {
+  /** 已归档的会话 id。 */
+  readonly archived: string[]
+  /** 宿主已经不认识的会话（视为已经不存在）。 */
+  readonly skipped: string[]
+  /** 归档失败的会话与原因。 */
+  readonly failed: { readonly sessionId: string; readonly message: string }[]
+}
+
 /** 重启一个失败作业的结果。 */
 export interface JobRestartOutcome {
   /** 用了哪种重启方式。 */
@@ -242,15 +265,40 @@ function parseWorkerCatalog(raw: unknown): Map<string, WorkerInfo> {
   return catalog
 }
 
-/** 一句话输入摘要。 */
-function summarizeInput(input: JsonValue): string {
-  if (input !== null && typeof input === 'object' && !Array.isArray(input)) {
-    const request = (input as Record<string, JsonValue>).request
-    if (typeof request === 'string' && request.trim() !== '') {
-      return clipUtf8(request.trim(), 240)
-    }
+/** 输入摘要里优先取值的字段顺序。 */
+const SUMMARY_KEYS = ['request', 'requirement', 'summary', 'description', 'name', 'title', 'note']
+
+/** 取一个非空字符串（去首尾空白）；不是非空字符串时返回 null。 */
+function nonEmptyText(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  return text === '' ? null : text
+}
+
+/**
+ * 一句话输入摘要。
+ *
+ * 只取用户能读懂的一段文字，不输出 JSON：对象优先 `request`，其次约定字段
+ * （`request` / `requirement` / `summary` / `description` / `name` / `title` /
+ * `note`），再次第一个顶层非空字符串字段；字符串直接截断；数组 / 数字 / 布尔 /
+ * null 没有可读文本，返回空串。上限 240 字节。
+ *
+ * @param input 发起人填的任务内容
+ * @returns 一句话摘要；没有可读文本时是空串
+ */
+export function summarizeInput(input: JsonValue): string {
+  if (typeof input === 'string') return clipUtf8(input.trim(), 240)
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return ''
+  const record = input as Record<string, JsonValue>
+  for (const key of SUMMARY_KEYS) {
+    const text = nonEmptyText(record[key])
+    if (text !== null) return clipUtf8(text, 240)
   }
-  return clipUtf8(JSON.stringify(input), 240)
+  for (const value of Object.values(record)) {
+    const text = nonEmptyText(value)
+    if (text !== null) return clipUtf8(text, 240)
+  }
+  return ''
 }
 
 /** 引擎。 */
@@ -264,6 +312,8 @@ export class WorkflowEngine {
   private readonly worktreeAvailableOf: () => boolean
   /** 任务完成后等当前轮落定的最长时长；见 `EngineDeps.retireGraceMs`。 */
   private readonly retireGraceMs: number
+  /** 归档会话的实现覆盖；省略时走宿主工作区注册表。 */
+  private readonly archiveSessionsOf: ((sessionId: string) => Promise<void>) | undefined
   private readonly active = new Map<string, ActiveExecution>()
   /** 任务已完成、等当前轮落定后再释放的句柄。 */
   private readonly retiring = new Set<WorkerHandleLike>()
@@ -284,6 +334,7 @@ export class WorkflowEngine {
     this.delivery = deps.delivery
     this.worktreeAvailableOf = deps.worktreeAvailable ?? (() => worktreeToolAvailable(deps.ctx))
     this.retireGraceMs = deps.retireGraceMs ?? RETIRE_GRACE_MS
+    this.archiveSessionsOf = deps.archiveSessions
   }
 
   // ---------------------------------------------------------------------
@@ -1092,9 +1143,9 @@ export class WorkflowEngine {
 
     const workflows: WorkerUsageWorkflow[] = []
     for (const record of this.store.listWorkflows()) {
-      const referenced = Object.values(record.versions).some((snapshot) =>
-        definitionReferencesWorker(snapshot.definition, target),
-      )
+      const referenced = this.store
+        .listWorkflowVersions(record.id)
+        .some((snapshot) => definitionReferencesWorker(snapshot.definition, target))
       if (referenced) {
         workflows.push({ workflowId: record.id, name: record.name, status: record.status })
       }
@@ -1873,6 +1924,90 @@ export class WorkflowEngine {
       await this.recomputeLocked(job.id)
       return this.store.getJob(job.id) ?? job
     })
+  }
+
+  /**
+   * 归档一个作业引用过的全部会话。
+   *
+   * 只归档已结束的作业：运行中的作业归档会掐断正在执行的会话。会话收集自
+   * 作业的全部执行记录并按出现顺序去重；结果分三类：
+   *
+   * - `archived`：归档成功；
+   * - `skipped`：宿主已经不认识这个会话（`WorkspaceUnknownSessionError`），
+   *   视为已经不存在，不算失败；
+   * - `failed`：其它错误，逐条记录原因，不中断其余会话的归档。
+   *
+   * 作业没有引用任何会话时返回空数组，不要求宿主提供归档服务。
+   *
+   * @param jobId 作业 id
+   * @returns 归档结果
+   * @throws 作业不存在（`not-found`）、仍在运行（`job-not-archivable`）或宿主
+   *   没有工作区服务（`archive-unavailable`）时抛出 `WorkflowError`
+   */
+  async archiveJob(jobId: string): Promise<JobArchiveOutcome> {
+    const job = this.store.getJob(jobId)
+    if (job === undefined) throw new WorkflowError('not-found', `job not found: ${jobId}`)
+    if (job.status === 'running') {
+      throw new WorkflowError(
+        'job-not-archivable',
+        `job ${jobId} is still running; cancel or finish it before archiving its sessions`,
+      )
+    }
+    const sessions: string[] = []
+    const seen = new Set<string>()
+    for (const attempt of this.store.listJobAttempts(jobId)) {
+      const sessionId = attempt.sessionId
+      if (sessionId === null || sessionId === '') continue
+      if (seen.has(sessionId)) continue
+      seen.add(sessionId)
+      sessions.push(sessionId)
+    }
+    if (sessions.length === 0) return { archived: [], skipped: [], failed: [] }
+    const archive = this.resolveSessionArchiver()
+    if (archive === null) {
+      throw new WorkflowError(
+        'archive-unavailable',
+        'the host workspace registry is unavailable in this composition; update DeepSeek Harness or archive the sessions manually',
+      )
+    }
+    const archived: string[] = []
+    const skipped: string[] = []
+    const failed: { sessionId: string; message: string }[] = []
+    for (const sessionId of sessions) {
+      try {
+        await archive(sessionId)
+        archived.push(sessionId)
+      } catch (error) {
+        if (isUnknownSessionError(error)) {
+          skipped.push(sessionId)
+          continue
+        }
+        failed.push({ sessionId, message: describeError(error) })
+      }
+    }
+    return { archived, skipped, failed }
+  }
+
+  /**
+   * 取归档会话的实现：优先构造参数覆盖，否则读宿主工作区注册表。
+   *
+   * 注册表不在 `inject` 里，必须用 `ctx.get()` 并兜住 isolate 等情况下抛出的
+   * 异常；取不到时返回 null。
+   */
+  private resolveSessionArchiver(): ((sessionId: string) => Promise<void>) | null {
+    if (this.archiveSessionsOf !== undefined) return this.archiveSessionsOf
+    let registry: SessionArchiveRegistryLike | undefined
+    try {
+      registry = this.ctx?.get?.('workspaceRegistry') as SessionArchiveRegistryLike | undefined
+    } catch {
+      registry = undefined
+    }
+    if (registry === undefined || registry === null) return null
+    if (typeof registry.archiveSession !== 'function') return null
+    const archiveSession = registry.archiveSession.bind(registry)
+    return async (sessionId: string) => {
+      await archiveSession(sessionId, { stopActivity: true })
+    }
   }
 
   // ---------------------------------------------------------------------

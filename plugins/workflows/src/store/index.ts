@@ -30,8 +30,12 @@ import {
   ensureJobDirectories,
   type JobPaths,
   jobPaths,
+  listWorkflowVersionFiles,
   readJobText,
+  readWorkflowVersionFile,
+  type WorkflowVersionFile,
   writeJobText,
+  writeWorkflowVersionFile,
 } from './dirs.ts'
 import { KeyedQueue } from './queue.ts'
 import { WORKFLOW_DOMAIN_VERSION } from './schema.ts'
@@ -177,6 +181,62 @@ function migrateWorkflowDefinitionToV8(definition: WorkflowDefinition): Workflow
   return { ...record, version: 8, positions } as unknown as WorkflowDefinition
 }
 
+/** 保存新版本时允许的重试次数（并发保存撞上同一个版本号时换号重试）。 */
+const SAVE_VERSION_ATTEMPTS = 5
+
+/** 把任意错误转成一个可读的句子（store 不依赖 engine 的 `describeError`）。 */
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 判断文件系统错误是否是「目标已存在」（版本文件锁被并发保存抢先占用）。 */
+function isAlreadyExistsError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null | undefined)?.code === 'EEXIST'
+}
+
+/**
+ * 取一条旧的 workflows 记录里内嵌的版本快照。
+ *
+ * v4 之前的记录把 `versions` 放在记录里；这里返回的就是要迁成文件的快照。
+ * 记录里没有 `versions` 时返回 undefined（已经是新形状）。
+ */
+function embeddedVersionsOf(record: WorkflowRecord): WorkflowVersionRecord[] | undefined {
+  const versions = (record as unknown as { versions?: unknown }).versions
+  if (versions === null || versions === undefined || typeof versions !== 'object') return undefined
+  const snapshots: WorkflowVersionRecord[] = []
+  for (const [key, value] of Object.entries(versions as Record<string, unknown>)) {
+    if (value === null || typeof value !== 'object') {
+      throw new Error(`workflows: record ${record.id} has an invalid version snapshot "${key}"`)
+    }
+    const snapshot = value as WorkflowVersionRecord
+    if (!Number.isInteger(snapshot.version) || snapshot.version < 1) {
+      throw new Error(`workflows: record ${record.id} has an invalid version number "${key}"`)
+    }
+    snapshots.push(snapshot)
+  }
+  return snapshots
+}
+
+/** 取一条作业记录里内嵌的定义（旧记录或手工数据）；没有时返回 undefined。 */
+function embeddedJobDefinition(record: unknown): WorkflowDefinition | undefined {
+  if (record === null || typeof record !== 'object') return undefined
+  const definition = (record as { definition?: unknown }).definition
+  return definition !== null && typeof definition === 'object'
+    ? (definition as WorkflowDefinition)
+    : undefined
+}
+
+/**
+ * 去掉作业记录里的定义，得到要落盘的形状。
+ *
+ * 新作业只落 `(workflowId, workflowVersion)`；定义由锁定版本的快照补水。
+ */
+function withoutJobDefinition(job: JobRecord): JobRecord {
+  const stored: Record<string, unknown> = { ...job }
+  delete stored.definition
+  return stored as unknown as JobRecord
+}
+
 /** 创建一条工作流记录的入参。 */
 export interface CreateWorkflowInput {
   readonly name: string
@@ -198,6 +258,8 @@ export class WorkflowStore {
   private readonly dataDir: string
   private readonly logger: LoggerLike | undefined
   private readonly queue = new KeyedQueue()
+  /** 版本快照缓存：workflowId → (version → 快照)；打开时从文件加载，保存时同步更新。 */
+  private readonly versions = new Map<string, Map<number, WorkflowVersionRecord>>()
 
   constructor(options: WorkflowStoreOptions) {
     this.domain = options.domain
@@ -208,6 +270,18 @@ export class WorkflowStore {
   /** 存储域版本；迁移入口在 `init` 里按它检查。 */
   get domainVersion(): number {
     return WORKFLOW_DOMAIN_VERSION
+  }
+
+  /** 往版本缓存里放一条快照。 */
+  private cacheVersion(workflowId: string, record: WorkflowVersionRecord): void {
+    const cached = this.versions.get(workflowId) ?? new Map<number, WorkflowVersionRecord>()
+    cached.set(record.version, record)
+    this.versions.set(workflowId, cached)
+  }
+
+  /** 从版本缓存里取一条快照。 */
+  private findVersion(workflowId: string, version: number): WorkflowVersionRecord | undefined {
+    return this.versions.get(workflowId)?.get(version)
   }
 
   /**
@@ -224,10 +298,13 @@ export class WorkflowStore {
       tasks += 1
     }
 
+    // 新作业不再落盘 definition；只有带内嵌定义的旧记录需要归一。
     let jobs = 0
     for (const [id, record] of this.domain.table('jobs').entries()) {
-      const definition = normalizeDefinitionExecutors(record.definition)
-      if (definition === record.definition) continue
+      const embedded = embeddedJobDefinition(record)
+      if (embedded === undefined) continue
+      const definition = normalizeDefinitionExecutors(embedded)
+      if (definition === embedded) continue
       await this.domain.table('jobs').update(id, (current) => ({ ...current, definition }))
       jobs += 1
     }
@@ -240,28 +317,136 @@ export class WorkflowStore {
   }
 
   /**
-   * 把 workflows 表里 v7 的定义快照升到 v8：主体的 `name` 改名成 `id`。
+   * 把旧 workflows 记录里内嵌的 `versions` 迁成独立文件。
    *
-   * 作业快照（jobs.definition）保持 v7 形状，读取时按旧字段兜底；这里只动
-   * 工作流定义。迁移幂等：v8 定义不产生写入，重复打开不再汇报条数。
+   * 一个版本写一个 `<workflowId>/versions/<version>.json`；文件已存在时直接沿用
+   * （不算失败），全部版本落盘成功后才把记录改写成不含 `versions` 的新形状。
+   * 写文件失败时保持记录原样并抛出，下次打开可以重试。幂等：第二次打开不再写。
+   */
+  private async migrateEmbeddedVersions(): Promise<void> {
+    let migrated = 0
+    for (const [id, record] of this.domain.table('workflows').entries()) {
+      const snapshots = embeddedVersionsOf(record)
+      if (snapshots === undefined) continue
+      for (const snapshot of snapshots) {
+        try {
+          await writeWorkflowVersionFile(this.dataDir, id, snapshot)
+          migrated += 1
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+            throw new Error(
+              `workflow: could not migrate version ${String(snapshot.version)} of ${id}: ${errorMessage(error)}`,
+            )
+          }
+          // 文件已存在：直接读，不算失败。
+        }
+      }
+      await this.domain.table('workflows').update(id, (current) => {
+        const next: Record<string, unknown> = { ...current }
+        delete next.versions
+        return next as unknown as WorkflowRecord
+      })
+    }
+    if (migrated > 0) {
+      this.logger?.info?.(`workflow: migrated ${migrated} embedded workflow version file(s)`)
+    }
+  }
+
+  /**
+   * 从版本文件加载同步缓存。
+   *
+   * 单个文件损坏只记 warn 并跳过，不让一个坏文件卡住整个插件；缺失版本会让
+   * 引用它的作业在下面的补水校验里被标记。
+   */
+  private async loadVersionFiles(): Promise<void> {
+    this.versions.clear()
+    for (const [id] of this.domain.table('workflows').entries()) {
+      const cached = new Map<number, WorkflowVersionRecord>()
+      this.versions.set(id, cached)
+      let files: WorkflowVersionFile[]
+      try {
+        files = await listWorkflowVersionFiles(this.dataDir, id)
+      } catch (error) {
+        this.logger?.warn?.(
+          `workflow: could not list version snapshots of ${id}: ${errorMessage(error)}`,
+        )
+        continue
+      }
+      for (const entry of files) {
+        try {
+          const snapshot = await readWorkflowVersionFile(entry.file)
+          if (
+            snapshot === null ||
+            typeof snapshot !== 'object' ||
+            typeof snapshot.createdAt !== 'string' ||
+            snapshot.definition === null ||
+            typeof snapshot.definition !== 'object'
+          ) {
+            throw new Error('invalid shape')
+          }
+          cached.set(entry.version, {
+            version: entry.version,
+            definition: snapshot.definition,
+            createdAt: snapshot.createdAt,
+          })
+        } catch (error) {
+          this.logger?.warn?.(
+            `workflow: could not load version ${String(entry.version)} of ${id}: ${errorMessage(error)}`,
+          )
+        }
+      }
+    }
+  }
+
+  /**
+   * 自愈 `latestVersion`：记录落后于磁盘上已有的版本文件时把记录追平。
+   *
+   * `saveWorkflowVersion` 先写版本文件、再更新记录；进程在两步之间崩溃会留下
+   * 「文件版本号大于 `latestVersion`」的中间态，之后每次保存都会用同一个版本号
+   * 撞上已存在的文件（EEXIST），工作流再也存不了新版。这里以文件为准追平记录，
+   * 且不改 `updatedAt`（自愈不是用户编辑）。幂等：已经追平时不产生写入。
+   */
+  private async recoverLatestVersions(): Promise<void> {
+    let recovered = 0
+    for (const [id, record] of this.domain.table('workflows').entries()) {
+      const cached = this.versions.get(id)
+      if (cached === undefined || cached.size === 0) continue
+      let latest = 0
+      for (const version of cached.keys()) latest = Math.max(latest, version)
+      if (latest <= record.latestVersion) continue
+      await this.domain.table('workflows').update(id, (current) => ({
+        ...current,
+        latestVersion: Math.max(current.latestVersion, latest),
+      }))
+      recovered += 1
+    }
+    if (recovered > 0) {
+      this.logger?.info?.(`workflow: recovered latestVersion of ${recovered} workflow(s)`)
+    }
+  }
+
+  /**
+   * 把版本文件里 v7 的定义快照升到 v8：主体的 `name` 改名成 `id`。
+   *
+   * 作业快照（旧记录内嵌的 `definition`）保持 v7 形状，读取时按旧字段兜底；
+   * 这里只动工作流版本文件。迁移是唯一允许覆盖已有版本文件的场景；v8 定义
+   * 不产生写入，重复打开不再汇报条数。
    */
   private async migrateWorkflowDefinitionsToV8(): Promise<void> {
     let workflows = 0
     let definitions = 0
-    for (const [id, record] of this.domain.table('workflows').entries()) {
+    for (const [id, cached] of this.versions) {
       let changed = false
-      const versions: Record<string, WorkflowVersionRecord> = {}
-      for (const [version, snapshot] of Object.entries(record.versions)) {
+      for (const [version, snapshot] of cached) {
         const definition = migrateWorkflowDefinitionToV8(snapshot.definition)
-        if (definition !== snapshot.definition) {
-          changed = true
-          definitions += 1
-        }
-        versions[version] = { ...snapshot, definition }
+        if (definition === snapshot.definition) continue
+        const migrated: WorkflowVersionRecord = { ...snapshot, definition }
+        await writeWorkflowVersionFile(this.dataDir, id, migrated, { overwrite: true })
+        cached.set(version, migrated)
+        changed = true
+        definitions += 1
       }
-      if (!changed) continue
-      await this.domain.table('workflows').update(id, (current) => ({ ...current, versions }))
-      workflows += 1
+      if (changed) workflows += 1
     }
     if (definitions > 0) {
       this.logger?.info?.(
@@ -270,7 +455,25 @@ export class WorkflowStore {
     }
   }
 
-  /** 打开域之后的初始化：键唯一性、旧草稿启用、作业编号回填。 */
+  /**
+   * 作业定义补水校验：作业指向 `(workflowId, workflowVersion)`，定义要么内嵌在
+   * 旧记录里，要么由版本缓存补水。两者都没有说明数据损坏，只 warn 跳过，不
+   * 抛错卡死插件（这类作业在读取时按不存在处理）。
+   */
+  private warnUnhydratableJobs(): void {
+    for (const [id, record] of this.domain.table('jobs').entries()) {
+      if (embeddedJobDefinition(record) !== undefined) continue
+      const workflowId = typeof record.workflowId === 'string' ? record.workflowId : ''
+      const workflowVersion =
+        typeof record.workflowVersion === 'number' ? record.workflowVersion : 0
+      if (workflowId !== '' && this.findVersion(workflowId, workflowVersion) !== undefined) continue
+      this.logger?.warn?.(
+        `workflow: job ${id} points to a missing workflow version (${workflowId || 'unknown'} v${String(workflowVersion)}); skipping it`,
+      )
+    }
+  }
+
+  /** 打开域之后的初始化：键唯一性、版本快照迁移、旧草稿启用、作业编号回填。 */
   async init(): Promise<void> {
     for (const [key, record] of this.domain.table('workflows').entries()) {
       if (key !== record.id)
@@ -290,6 +493,9 @@ export class WorkflowStore {
         throw new Error(`attachments: stored key "${key}" differs from record id`)
       }
     }
+    await this.migrateEmbeddedVersions()
+    await this.loadVersionFiles()
+    await this.recoverLatestVersions()
     await this.normalizeLegacyWorkerKinds()
     await this.migrateWorkflowDefinitionsToV8()
     // 旧版本把新建工作流保存为 draft，要求人工激活；现在新建即启用。
@@ -324,6 +530,7 @@ export class WorkflowStore {
         updatedAt: nowIso(),
       }))
     }
+    this.warnUnhydratableJobs()
   }
 
   /**
@@ -347,23 +554,25 @@ export class WorkflowStore {
    */
   async createWorkflow(input: CreateWorkflowInput): Promise<WorkflowRecord> {
     const createdAt = nowIso()
-    const versionRecord: WorkflowVersionRecord = {
-      version: 1,
-      definition: input.definition,
-      createdAt,
-    }
     const record: WorkflowRecord = {
       id: newWorkflowId(),
       name: input.name,
       description: input.description,
       status: input.status ?? 'active',
       latestVersion: 1,
-      versions: { '1': versionRecord },
       jobSeq: 0,
       createdAt,
       updatedAt: createdAt,
     }
+    const versionRecord: WorkflowVersionRecord = {
+      version: 1,
+      definition: input.definition,
+      createdAt,
+    }
+    // 先落版本文件再落记录：记录一出现就必须能读到它锁定的版本。
+    await writeWorkflowVersionFile(this.dataDir, record.id, versionRecord)
     await this.domain.table('workflows').put(record.id, record)
+    this.cacheVersion(record.id, versionRecord)
     return record
   }
 
@@ -390,30 +599,54 @@ export class WorkflowStore {
   /**
    * 保存一个工作流新版本；名称 / 描述同步为最新定义里的值。
    *
+   * 新版本号是 `latestVersion + 1`，先以独占方式写新文件（`flag: 'wx'`），
+   * 成功后更新记录。版本文件一旦落盘就锁定，不会覆盖。
+   *
+   * 并发保存同一工作流时两个调用可能算出同一个版本号：写文件撞上 `EEXIST`
+   * 的一个重读记录后换下一个版本号重试（最多 {@link SAVE_VERSION_ATTEMPTS} 次），
+   * 因此不会有一个调用被并发写失败。记录已被别的保存推进时用 `Math.max` 保留
+   * 较大值，避免把 `latestVersion` 写回小值。
+   *
    * @param workflowId 工作流 id
    * @param definition 已校验的定义
    * @returns 更新后的记录
-   * @throws 工作流不存在时抛出
+   * @throws 工作流不存在或重试耗尽时抛出
    */
   async saveWorkflowVersion(
     workflowId: string,
     definition: WorkflowDefinition,
   ): Promise<WorkflowRecord> {
-    const updatedAt = nowIso()
-    return await this.domain.table('workflows').update(workflowId, (current) => {
-      const version = current.latestVersion + 1
-      return {
-        ...current,
-        latestVersion: version,
-        versions: {
-          ...current.versions,
-          [String(version)]: { version, definition, createdAt: updatedAt },
-        },
+    // 重试时跳过已知被占用的版本号：该版本的记录可能还没追上文件。
+    let nextVersion = 0
+    for (let attempt = 0; attempt < SAVE_VERSION_ATTEMPTS; attempt += 1) {
+      const current = this.getWorkflow(workflowId)
+      if (current === undefined) {
+        throw new Error(`workflows: workflow not found: ${workflowId}`)
+      }
+      const updatedAt = nowIso()
+      const version = Math.max(current.latestVersion + 1, nextVersion)
+      const versionRecord: WorkflowVersionRecord = { version, definition, createdAt: updatedAt }
+      try {
+        await writeWorkflowVersionFile(this.dataDir, workflowId, versionRecord)
+      } catch (error) {
+        if (!isAlreadyExistsError(error)) throw error
+        // 另一个保存抢先占了这个版本号：重读记录后换下一个版本号重试。
+        nextVersion = version + 1
+        continue
+      }
+      const record = await this.domain.table('workflows').update(workflowId, (latest) => ({
+        ...latest,
+        latestVersion: Math.max(latest.latestVersion, version),
         name: definition.name,
         description: definition.description ?? '',
         updatedAt,
-      }
-    })
+      }))
+      this.cacheVersion(workflowId, versionRecord)
+      return record
+    }
+    throw new Error(
+      `workflows: could not save a new version of ${workflowId} after ${String(SAVE_VERSION_ATTEMPTS)} attempts`,
+    )
   }
 
   /**
@@ -453,9 +686,23 @@ export class WorkflowStore {
     const record = this.getWorkflow(workflowId)
     if (record === undefined) return null
     const target = version ?? record.latestVersion
-    const versionRecord = record.versions[String(target)]
+    const versionRecord = this.findVersion(workflowId, target)
     if (versionRecord === undefined) return null
     return { record, version: target, versionRecord }
+  }
+
+  /**
+   * 取一个工作流的全部版本快照（按版本升序）。
+   *
+   * 同步读内存缓存；执行者引用面统计、版本历史这类需要遍历全部定义的场景用。
+   *
+   * @param workflowId 工作流 id
+   * @returns 版本快照；工作流不存在时是空数组
+   */
+  listWorkflowVersions(workflowId: string): WorkflowVersionRecord[] {
+    const cached = this.versions.get(workflowId)
+    if (cached === undefined) return []
+    return [...cached.values()].sort((left, right) => left.version - right.version)
   }
 
   /**
@@ -492,23 +739,44 @@ export class WorkflowStore {
   // ---------------------------------------------------------------------
 
   /**
+   * 补水一条作业记录的定义。
+   *
+   * 旧记录内嵌的 `definition` 优先原样使用；新记录只落 `(workflowId,
+   * workflowVersion)`，用锁定版本的快照补齐。两者都拿不到时返回 undefined
+   * （数据损坏，按作业不存在处理）。
+   */
+  private hydrateJob(record: JobRecord | undefined): JobRecord | undefined {
+    if (record === undefined) return undefined
+    const embedded = embeddedJobDefinition(record)
+    if (embedded !== undefined) return record
+    if (typeof record.workflowId !== 'string' || typeof record.workflowVersion !== 'number') {
+      return undefined
+    }
+    const version = this.findVersion(record.workflowId, record.workflowVersion)
+    if (version === undefined) return undefined
+    return { ...record, definition: version.definition }
+  }
+
+  /**
    * 插入一条作业记录。
+   *
+   * 定义不落盘：作业用 `(workflowId, workflowVersion)` 指向锁定的版本快照。
    *
    * @param job 作业记录
    * @returns 无返回值
    */
   async insertJob(job: JobRecord): Promise<void> {
-    await this.domain.table('jobs').put(job.id, job)
+    await this.domain.table('jobs').put(job.id, withoutJobDefinition(job))
   }
 
   /**
-   * 取作业记录。
+   * 取作业记录（定义按锁定版本补水）。
    *
    * @param jobId 作业 id
-   * @returns 作业；不存在时是 undefined
+   * @returns 作业；不存在（或定义无法补水）时是 undefined
    */
   getJob(jobId: string): JobRecord | undefined {
-    return this.domain.table('jobs').get(jobId)
+    return this.hydrateJob(this.domain.table('jobs').get(jobId))
   }
 
   /**
@@ -519,8 +787,10 @@ export class WorkflowStore {
    */
   listJobs(workflowId: string): JobRecord[] {
     const jobs: JobRecord[] = []
-    for (const [, job] of this.domain.table('jobs').entries()) {
-      if (job.workflowId === workflowId) jobs.push(job)
+    for (const [, record] of this.domain.table('jobs').entries()) {
+      if (record.workflowId !== workflowId) continue
+      const job = this.hydrateJob(record)
+      if (job !== undefined) jobs.push(job)
     }
     return jobs.sort((left, right) => right.seq - left.seq)
   }
@@ -531,18 +801,40 @@ export class WorkflowStore {
    * @returns 作业记录
    */
   allJobs(): JobRecord[] {
-    return [...this.domain.table('jobs').entries()].map(([, job]) => job)
+    const jobs: JobRecord[] = []
+    for (const [, record] of this.domain.table('jobs').entries()) {
+      const job = this.hydrateJob(record)
+      if (job !== undefined) jobs.push(job)
+    }
+    return jobs
   }
 
   /**
    * 原子更新作业记录。
    *
+   * 更新函数拿到的是补水后的记录（带 definition）；新记录落盘时仍然剥离定义，
+   * 旧记录内嵌的定义保持原样，避免更新后丢失旧快照。
+   *
    * @param jobId 作业 id
    * @param update 纯函数：当前记录 → 新记录
-   * @returns 新记录
+   * @returns 新记录（带 definition）
+   * @throws 作业没有可用的定义快照时抛出
    */
   async updateJob(jobId: string, update: (current: JobRecord) => JobRecord): Promise<JobRecord> {
-    return await this.domain.table('jobs').update(jobId, update)
+    let next: JobRecord | undefined
+    const stored = await this.domain.table('jobs').update(jobId, (current) => {
+      const hydrated = this.hydrateJob(current)
+      if (hydrated === undefined) {
+        throw new Error(`workflows: job ${jobId} has no workflow version to hydrate its definition`)
+      }
+      next = update(hydrated)
+      return embeddedJobDefinition(current) === undefined ? withoutJobDefinition(next) : next
+    })
+    const result = this.hydrateJob(stored) ?? next
+    if (result === undefined) {
+      throw new Error(`workflows: job ${jobId} has no workflow version to hydrate its definition`)
+    }
+    return result
   }
 
   // ---------------------------------------------------------------------
@@ -635,6 +927,22 @@ export class WorkflowStore {
     const attempts: AttemptRecord[] = []
     for (const [, attempt] of this.domain.table('attempts').entries()) {
       if (attempt.taskId === taskId) attempts.push(attempt)
+    }
+    return attempts.sort((left, right) => left.startedAt.localeCompare(right.startedAt))
+  }
+
+  /**
+   * 列出某个作业的全部执行记录（按开始时间升序）。
+   *
+   * 归档作业时用它收集作业引用过的全部会话。
+   *
+   * @param jobId 作业 id
+   * @returns 执行记录
+   */
+  listJobAttempts(jobId: string): AttemptRecord[] {
+    const attempts: AttemptRecord[] = []
+    for (const [, attempt] of this.domain.table('attempts').entries()) {
+      if (attempt.jobId === jobId) attempts.push(attempt)
     }
     return attempts.sort((left, right) => left.startedAt.localeCompare(right.startedAt))
   }

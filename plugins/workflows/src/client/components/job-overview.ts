@@ -12,14 +12,12 @@ import { h } from '../element.ts'
 import { errorTextOf, formatBytes, formatTime } from '../format.ts'
 import { fill } from '../i18n.ts'
 import {
-  currentDefinition,
-  currentJobDefinition,
   deliveryIdentity,
   endTaskSummary,
   isWorkerMissing,
+  jobPinnedDefinition,
   jobSummary,
   jobTasks,
-  mergedDefinition,
   workerIdentity,
   workerIdentityText,
 } from '../model.ts'
@@ -41,7 +39,7 @@ export function renderJobOverview(page: AppContext): React.ReactElement {
   const { t, state, actions } = page
   const job = state.job.data?.job
   if (job === undefined) return renderEmpty(t('notFound'))
-  const definition = mergedDefinition(currentJobDefinition(state), currentDefinition(state))
+  const definition = jobPinnedDefinition(state)
   const tasks = jobTasks(state)
   const input = job.input ?? {}
   const starter = isRecord(job.starter) ? job.starter : null
