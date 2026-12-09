@@ -241,6 +241,13 @@ export interface WorkflowSummary {
   availability?: WorkerAvailability
 }
 
+/** 活动任务的处理人：worker 执行者 / human 本人 / assistant 助理 / engine 引擎 / starter 发起人。 */
+export interface JobActiveTaskAssignee {
+  kind?: 'worker' | 'human' | 'assistant' | 'engine' | 'starter'
+  /** 展示名；human / engine / starter 为空串。 */
+  name?: string
+}
+
 /** 作业里一条正在执行或等待执行的任务（列表页 chip 用）。 */
 export interface JobActiveTask {
   id: string
@@ -252,6 +259,10 @@ export interface JobActiveTask {
   typeLabel?: string
   status?: string
   createdAt?: string
+  /** 处理人；旧 Host 不返回。 */
+  assignee?: JobActiveTaskAssignee
+  /** 承办会话 id；会话等你操作或回复时，chip 据此亮小红点。旧 Host 不返回。 */
+  sessionId?: string | null
 }
 
 /** 作业列表里的一条。 */

@@ -2252,8 +2252,10 @@ test('作业列表：原始配置 JSON 不当摘要展示，正常摘要照旧',
   assert.match(text, /job-blank/u, 'an empty summary falls back to the job id')
 })
 
-test('作业列表：活动任务 chip 在卡片按钮外，点击只开任务抽屉', async () => {
+test('作业列表：活动任务 chip 展示处理人，等待用户交互时亮小红点', async () => {
   const client = await loadClient()
+  const hasClass = (name) => (node) =>
+    typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes(name)
   const workflow = {
     ...WORKFLOW_DETAIL,
     jobs: [
@@ -2266,6 +2268,8 @@ test('作业列表：活动任务 chip 在卡片按钮外，点击只开任务�
             type: 'dev.implement',
             typeLabel: '开发',
             status: 'running',
+            assignee: { kind: 'worker', name: '软件工程师' },
+            sessionId: 'session-dev',
           },
           {
             id: 'task-2',
@@ -2273,49 +2277,76 @@ test('作业列表：活动任务 chip 在卡片按钮外，点击只开任务�
             type: 'qa.verify',
             typeLabel: '验证',
             status: 'pending',
+            assignee: { kind: 'human' },
+            sessionId: null,
           },
         ],
       },
       WORKFLOW_DETAIL.jobs[1],
     ],
   }
-  const { tree } = render(client, {
+  const patch = {
     route: { kind: 'workflow', workflowId: 'wf-1', tab: 'jobs' },
     workflow: { status: 'ready', data: workflow, error: null },
-  })
+  }
+  const chipOf = (tree, label) =>
+    findBy(tree, (node) => node.type === 'button' && textOf(node).includes(label))
 
-  const chips = findBy(
-    tree,
-    (node) =>
-      typeof node.props?.className === 'string' &&
-      node.props.className.split(/\s+/).includes('buka-workflows-cardChips'),
-  )
+  // 执行者任务：chip 展示处理人；会话空闲等用户回复时亮小红点。
+  const waiting = render(client, patch, {
+    sessionStatus: new Map([['session-dev', { running: false }]]),
+  })
+  const chips = findBy(waiting.tree, hasClass('buka-workflows-cardChips'))
   assert.ok(chips !== null, 'the active task chips render under the card')
   const card = findBy(
-    tree,
-    (node) =>
-      node.type === 'button' &&
-      typeof node.props?.className === 'string' &&
-      node.props.className.split(/\s+/).includes('buka-workflows-card'),
+    waiting.tree,
+    (node) => node.type === 'button' && hasClass('buka-workflows-card')(node),
   )
   assert.ok(card !== null, 'the card stays a button that opens the job')
   assert.ok(!textOf(card).includes('开发'), 'chips are not nested inside the card button')
 
-  const chip = findBy(tree, (node) => node.type === 'button' && textOf(node) === '开发')
-  assert.ok(chip !== null, 'the chip uses the task type label')
-  assert.match(chip.props.title, /研发/u, 'the chip title carries the position')
-  assert.match(chip.props.title, /进行中/u, 'the chip title carries the status')
+  const devChip = chipOf(waiting.tree, '开发')
+  assert.ok(devChip !== null, 'the chip uses the task type label')
+  assert.match(textOf(devChip), /软件工程师/u, 'the chip names the executor handling the task')
+  assert.ok(hasClass('is-awaiting')(devChip), 'an idle session marks the chip as awaiting')
+  assert.ok(
+    findBy(devChip, hasClass('buka-workflows-chipDot')) !== null,
+    'the chip shows a red dot',
+  )
+  assert.match(String(devChip.props.title), /研发/u, 'the chip title carries the position')
+  assert.match(String(devChip.props.title), /进行中/u, 'the chip title carries the status')
+  assert.match(String(devChip.props.title), /等你回复/u, 'the chip title explains the wait')
 
-  chip.props.onClick({})
+  // 人任务待办：显示「待你办理」，没有小红点。
+  const humanChip = chipOf(waiting.tree, '验证')
+  assert.ok(humanChip !== null, 'the human task chip renders')
+  assert.match(textOf(humanChip), /待你办理/u, 'a human task names you as the handler')
+  assert.equal(
+    findBy(humanChip, hasClass('buka-workflows-chipDot')),
+    null,
+    'a human task has no session red dot',
+  )
+
+  // 点击 chip 只开任务抽屉，不离开作业列表。
+  devChip.props.onClick({})
   assert.equal(harness.updates.length, 1)
   const next = harness.updates[0]
   assert.equal(next.route.kind, 'workflow', 'opening a task from the list keeps the route')
   assert.equal(next.route.tab, 'jobs')
   assert.equal(next.taskId, 'task-1')
   assert.equal(next.taskJobId, 'job-1', 'the drawer remembers which job the task belongs to')
+
+  // 会话还在忙：不亮小红点。
+  const busy = render(client, patch, {
+    sessionStatus: new Map([['session-dev', { running: true }]]),
+  })
+  const busyChip = chipOf(busy.tree, '开发')
+  assert.ok(busyChip !== null, 'the executor chip still renders while the session is busy')
+  assert.ok(!hasClass('is-awaiting')(busyChip), 'a busy session shows no red dot')
+  assert.equal(findBy(busyChip, hasClass('buka-workflows-chipDot')), null)
 })
 
-test('作业列表：分段进度短线按完成 / 进行中 / 排队点亮', async () => {
+test('作业列表：分段进度小正方形按完成 / 进行中 / 排队点亮，放在脚注右侧', async () => {
   const client = await loadClient()
   const workflow = {
     ...WORKFLOW_DETAIL,
@@ -2329,21 +2360,37 @@ test('作业列表：分段进度短线按完成 / 进行中 / 排队点亮', as
       { ...WORKFLOW_DETAIL.jobs[1], id: 'job-empty', seq: 8, taskCounts: {} },
     ],
   }
-  const { classes } = render(client, {
+  const { tree, classes } = render(client, {
     route: { kind: 'workflow', workflowId: 'wf-1', tab: 'jobs' },
     workflow: { status: 'ready', data: workflow, error: null },
   })
   assert.equal(
     classes.filter((name) => name === 'buka-workflows-progressSegment').length,
     3,
-    'one segment per task',
+    'one square per task',
   )
   assert.equal(classes.filter((name) => name === 'is-done').length, 2)
   assert.equal(classes.filter((name) => name === 'is-running').length, 1)
   assert.equal(
     classes.filter((name) => name === 'buka-workflows-cardProgress').length,
     1,
-    'a job with no tasks has no progress segments',
+    'a job with no tasks has no progress squares',
+  )
+
+  const hasClass = (name) => (node) =>
+    typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes(name)
+  const cardTags = findBy(tree, hasClass('buka-workflows-cardTags'))
+  assert.ok(cardTags !== null, 'the card tags row renders')
+  assert.equal(
+    findBy(cardTags, hasClass('buka-workflows-cardProgress')),
+    null,
+    'progress is not mixed into the status tag row in the top-right',
+  )
+  const foot = findBy(tree, hasClass('buka-workflows-cardFoot'))
+  assert.ok(foot !== null, 'the card foot row renders')
+  assert.ok(
+    findBy(foot, hasClass('buka-workflows-cardProgress')) !== null,
+    'progress squares sit at the right of the foot row',
   )
 })
 

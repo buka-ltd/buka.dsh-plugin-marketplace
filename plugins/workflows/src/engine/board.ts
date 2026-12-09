@@ -8,7 +8,7 @@
  */
 
 import { clipUtf8 } from '../attachments/index.ts'
-import { findChannel } from '../definition/validate.ts'
+import { findChannel, findTaskType } from '../definition/validate.ts'
 import { deliveryWorkerRef, executorRef } from '../domain/identity.ts'
 import { isOpenTaskStatus, TASK_STATUSES } from '../domain/status.ts'
 import type {
@@ -243,17 +243,21 @@ export function taskDetail(input: TaskDetailInput): Record<string, unknown> {
  * 作业摘要（工作流详情里的作业列表）。
  *
  * `activeTasks` 是非终态任务（`pending` / `ready` / `running`）的轻量投影，
- * 让列表页不必为每条作业再拉一次任务详情；顺序与 `listTasks` 一致。
+ * 让列表页不必为每条作业再拉一次任务详情；顺序与 `listTasks` 一致。每条带
+ * 处理人（`assignee`）与承办会话 id（`sessionId`），列表 chip 据此展示「谁在办」
+ * 并在会话等用户处理时亮小红点。
  *
  * @param job 作业
  * @param tasks 作业任务
  * @param availability 派生的可用性（缺引用时页面标不可用）
+ * @param workers 执行者登记表（解析处理人展示名）
  * @returns 契约形状
  */
 export function jobSummary(
   job: JobRecord,
   tasks: readonly TaskRecord[],
   availability?: WorkerAvailability,
+  workers?: ReadonlyMap<string, WorkerInfo>,
 ): Record<string, unknown> {
   return {
     id: job.id,
@@ -273,11 +277,81 @@ export function jobSummary(
         typeLabel: taskTypeLabel(job.definition, task.type),
         status: task.status,
         createdAt: task.createdAt,
+        assignee: activeTaskAssignee(job.definition, task, workers),
+        sessionId: task.claimant?.sessionId ?? null,
       })),
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     ...(availability === undefined ? {} : { availability }),
   }
+}
+
+/** 活动任务的处理人投影：作业列表 chip 只读这几个字段。 */
+export interface ActiveTaskAssignee {
+  /** worker：执行者；human：本人；assistant：点名的代办助理；engine / starter：内建节点。 */
+  readonly kind: 'worker' | 'human' | 'assistant' | 'engine' | 'starter'
+  /** 展示名；human / engine / starter 为空串。 */
+  readonly name: string
+}
+
+/**
+ * 执行者标识符 → 展示名。
+ *
+ * @param id 标识符
+ * @param fallback 快照里的旧展示名（登记表查不到时用）
+ * @param workers 执行者登记表
+ * @returns 展示名；都没有时退回标识符
+ */
+function workerNameOf(
+  id: string,
+  fallback: string,
+  workers?: ReadonlyMap<string, WorkerInfo>,
+): string {
+  const display = workers?.get(id)?.displayName
+  if (typeof display === 'string' && display !== '') return display
+  return fallback !== '' ? fallback : id
+}
+
+/**
+ * 活动任务的处理人。
+ *
+ * 优先看点名的代办助理，再看任务创建时钉住的主体（执行者被删除后仍能显示当时的
+ * 名字），最后按作业定义里的岗位主体兜底；开始 / 结束任务分别指向引擎与发起人。
+ *
+ * @param definition 作业钉住的定义
+ * @param task 任务
+ * @param workers 执行者登记表
+ * @returns 处理人投影
+ */
+function activeTaskAssignee(
+  definition: WorkflowDefinition,
+  task: TaskRecord,
+  workers?: ReadonlyMap<string, WorkerInfo>,
+): ActiveTaskAssignee {
+  if (task.position === 'start') return { kind: 'engine', name: '' }
+  const assistant = findTaskType(definition, task.type)?.assistant
+  if (typeof assistant === 'string' && assistant.trim() !== '') {
+    const id = assistant.trim()
+    return { kind: 'assistant', name: workerNameOf(id, '', workers) }
+  }
+  const assignee = task.assignee
+  if (assignee.kind === 'worker') {
+    const id = executorRef(assignee)
+    const name = id === null ? '' : workerNameOf(id, assignee.name ?? '', workers)
+    if (name !== '') return { kind: 'worker', name }
+  } else if (assignee.kind === 'session') {
+    return { kind: 'starter', name: '' }
+  } else if (assignee.kind === 'human' && task.position !== 'end') {
+    return { kind: 'human', name: '' }
+  }
+  // 主体没有可读名字（执行者已删除 / 旧快照）：按定义里的岗位主体兜底。
+  const executor = definition.positions.find((position) => position.id === task.position)?.executor
+  if (executor?.kind === 'human') return { kind: 'human', name: '' }
+  if (executor?.kind === 'worker') {
+    const id = executorRef(executor)
+    return { kind: 'worker', name: id === null ? '' : workerNameOf(id, '', workers) }
+  }
+  return { kind: 'human', name: '' }
 }
 
 /**

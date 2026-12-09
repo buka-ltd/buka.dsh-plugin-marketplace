@@ -586,7 +586,9 @@ export class WorkflowEngine {
     const workers = await this.workers()
     const jobs = this.store
       .listJobs(workflowId)
-      .map((job) => jobSummary(job, this.store.listTasks(job.id), jobAvailability(job, workers)))
+      .map((job) =>
+        jobSummary(job, this.store.listTasks(job.id), jobAvailability(job, workers), workers),
+      )
     return {
       workflow: {
         id: found.record.id,
@@ -1124,7 +1126,9 @@ export class WorkflowEngine {
     const workers = await this.workers()
     return this.store
       .listJobs(workflowId)
-      .map((job) => jobSummary(job, this.store.listTasks(job.id), jobAvailability(job, workers)))
+      .map((job) =>
+        jobSummary(job, this.store.listTasks(job.id), jobAvailability(job, workers), workers),
+      )
   }
 
   /**

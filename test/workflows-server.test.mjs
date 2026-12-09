@@ -4153,12 +4153,42 @@ test('engine: job summaries project the non-terminal tasks as activeTasks', asyn
       task({ id: 'task-ready', status: 'ready', createdAt: '2026-01-01T00:00:03.000Z' }),
     )
     await env.store.insertTask(
-      task({ id: 'task-running', status: 'running', createdAt: '2026-01-01T00:00:04.000Z' }),
+      task({
+        id: 'task-running',
+        status: 'running',
+        createdAt: '2026-01-01T00:00:04.000Z',
+        claimant: { kind: 'worker', name: '软件工程师', sessionId: 'session-live' },
+      }),
     )
     await env.store.insertTask(
-      task({ id: 'task-blocked', status: 'blocked', createdAt: '2026-01-01T00:00:05.000Z' }),
+      task({
+        id: 'task-blocked',
+        status: 'blocked',
+        createdAt: '2026-01-01T00:00:05.000Z',
+      }),
+    )
+    await env.store.insertTask(
+      task({
+        id: 'task-start',
+        position: 'start',
+        type: 'start',
+        status: 'running',
+        createdAt: '2026-01-01T00:00:06.000Z',
+        assignee: { kind: 'worker', id: 'engine', driver: 'robot', program: 'engine' },
+      }),
+    )
+    await env.store.insertTask(
+      task({
+        id: 'task-end',
+        position: 'end',
+        type: 'end',
+        status: 'ready',
+        createdAt: '2026-01-01T00:00:07.000Z',
+        assignee: { kind: 'session', sessionId: 'starter-session' },
+      }),
     )
 
+    const devAssignee = { kind: 'worker', name: '软件工程师' }
     const expected = [
       {
         id: 'task-pending',
@@ -4167,6 +4197,8 @@ test('engine: job summaries project the non-terminal tasks as activeTasks', asyn
         typeLabel: '开发',
         status: 'pending',
         createdAt: '2026-01-01T00:00:02.000Z',
+        assignee: devAssignee,
+        sessionId: null,
       },
       {
         id: 'task-ready',
@@ -4175,6 +4207,8 @@ test('engine: job summaries project the non-terminal tasks as activeTasks', asyn
         typeLabel: '开发',
         status: 'ready',
         createdAt: '2026-01-01T00:00:03.000Z',
+        assignee: devAssignee,
+        sessionId: null,
       },
       {
         id: 'task-running',
@@ -4183,6 +4217,28 @@ test('engine: job summaries project the non-terminal tasks as activeTasks', asyn
         typeLabel: '开发',
         status: 'running',
         createdAt: '2026-01-01T00:00:04.000Z',
+        assignee: devAssignee,
+        sessionId: 'session-live',
+      },
+      {
+        id: 'task-start',
+        position: 'start',
+        type: 'start',
+        typeLabel: '启动任务',
+        status: 'running',
+        createdAt: '2026-01-01T00:00:06.000Z',
+        assignee: { kind: 'engine', name: '' },
+        sessionId: null,
+      },
+      {
+        id: 'task-end',
+        position: 'end',
+        type: 'end',
+        typeLabel: '结束任务',
+        status: 'ready',
+        createdAt: '2026-01-01T00:00:07.000Z',
+        assignee: { kind: 'starter', name: '' },
+        sessionId: null,
       },
     ]
     const summaries = await env.engine.listJobSummaries(env.workflowId)
@@ -4195,6 +4251,44 @@ test('engine: job summaries project the non-terminal tasks as activeTasks', asyn
     assert.deepEqual(listed.activeTasks, expected, 'the workflow detail uses the same projection')
   } finally {
     await env.cleanup()
+  }
+})
+
+test('engine: active tasks name the named assistant or the person as the handler', async () => {
+  // 人任务没有点名助理：处理人是你本人。
+  const humanEnv = await setup(humanOnlyDefinition())
+  try {
+    const job = await humanEnv.engine.createJobFromHuman({
+      workflowId: humanEnv.workflowId,
+      content: {},
+    })
+    await waitFor(() => taskAt(humanEnv.store, job.id, 'approve')?.status === 'ready')
+    const summaries = await humanEnv.engine.listJobSummaries(humanEnv.workflowId)
+    const summary = summaries.find((entry) => entry.id === job.id)
+    const approve = summary.activeTasks.find((task) => task.position === 'approve')
+    assert.ok(approve, 'the ready human task is listed')
+    assert.deepEqual(approve.assignee, { kind: 'human', name: '' })
+    assert.equal(approve.sessionId, null)
+  } finally {
+    await humanEnv.cleanup()
+  }
+
+  // 人任务点名助理：处理人是那个助理，并带上承办会话 id。
+  const assistantEnv = await setup(assistantDefinition())
+  try {
+    const job = await assistantEnv.engine.createJobFromHuman({
+      workflowId: assistantEnv.workflowId,
+      content: {},
+    })
+    await waitFor(() => assistantEnv.workers.dispatched.length === 1)
+    const summaries = await assistantEnv.engine.listJobSummaries(assistantEnv.workflowId)
+    const summary = summaries.find((entry) => entry.id === job.id)
+    const approve = summary.activeTasks.find((task) => task.position === 'approve')
+    assert.ok(approve, 'the delegated human task is listed')
+    assert.deepEqual(approve.assignee, { kind: 'assistant', name: '沟通助理' })
+    assert.equal(approve.sessionId, assistantEnv.workers.dispatched[0].sessionId)
+  } finally {
+    await assistantEnv.cleanup()
   }
 })
 

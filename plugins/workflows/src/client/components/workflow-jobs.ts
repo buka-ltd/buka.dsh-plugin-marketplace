@@ -122,17 +122,61 @@ function inputSummaryText(job: JobSummary): string {
   return /^[{["]/u.test(raw) ? '' : raw
 }
 
-/** 活动任务 chip 的悬浮说明：岗位 · 状态。 */
+/**
+ * 活动任务的处理人文案。
+ *
+ * worker / assistant 显示名字；human 按状态区分「待你办理 / 你在办理」；开始 /
+ * 结束任务分别显示引擎与发起人。旧 Host 没有 assignee 时返回空串。
+ */
+function activeTaskActorText(page: AppContext, task: JobActiveTask): string {
+  const { t } = page
+  const kind = task.assignee?.kind ?? ''
+  const name = typeof task.assignee?.name === 'string' ? task.assignee.name.trim() : ''
+  switch (kind) {
+    case 'engine':
+      return t('boardEngine')
+    case 'starter':
+      return t('boardStarter')
+    case 'assistant':
+      return name === '' ? t('actorAssistant') : `${t('taskDelegatedTo')}: ${name}`
+    case 'human':
+      return task.status === 'running' ? t('taskYouAreHandling') : t('taskWaitingForYou')
+    case 'worker':
+      return name
+    default:
+      return ''
+  }
+}
+
+/**
+ * 任务的会话是否在等用户：有未处理的交互（审批 / plan 审阅 / 提问），或回合已
+ * 结束、会话空闲。与实时流程节点的小红点同一口径。
+ */
+function activeTaskAwaitsUser(page: AppContext, task: JobActiveTask): boolean {
+  if (task.status !== 'running') return false
+  const sessionId = task.sessionId
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  const status = page.sessionStatus.get(sessionId)
+  if (status === undefined) return false
+  return (
+    (status.pendingInteraction !== undefined && status.pendingInteraction !== null) ||
+    status.running === false
+  )
+}
+
+/** 活动任务 chip 的悬浮说明：岗位 · 状态 · 处理人，等用户时补一句。 */
 function activeTaskTitle(page: AppContext, task: JobActiveTask): string {
   const { t, state } = page
   const position = positionLabel(currentDefinition(state), task.position, {
     start: t('boardStart'),
     end: t('boardEnd'),
   })
-  return [position, statusLabel(t, task.status)].filter((part) => part !== '').join(' · ')
+  const parts = [position, statusLabel(t, task.status), activeTaskActorText(page, task)]
+  if (activeTaskAwaitsUser(page, task)) parts.push(t('flowWaitingUser'))
+  return parts.filter((part) => part !== '').join(' · ')
 }
 
-/** 分段进度短线：完成点亮主色，进行中用淡一点的主色，其余是底色。 */
+/** 分段进度：每个任务一个小正方形，完成点亮主色，进行中用淡一点的主色。 */
 function progressSegments(total: number, done: number, running: number): React.ReactElement[] {
   const doneCount = Math.min(done, total)
   const runningCount = Math.min(running, total - doneCount)
@@ -220,19 +264,24 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
             ? h('span', { className: 'buka-workflows-tag' }, t('workerUnavailable'))
             : null,
           renderStatusTag(t, job.status, 'job'),
-          total > 0
-            ? h(
-                'span',
-                { className: 'buka-workflows-cardProgress', 'aria-hidden': true },
-                ...progressSegments(total, done, running),
-              )
-            : null,
         ),
       ),
       title !== '' && summary !== ''
         ? h('span', { className: 'buka-workflows-cardDesc' }, summary)
         : null,
-      h('span', { className: 'buka-workflows-meta' }, parts.join(' · ')),
+      // 进度放在脚注右侧，和状态标签分开：小正方形一行放不下就换行。
+      h(
+        'span',
+        { className: 'buka-workflows-cardFoot' },
+        h('span', { className: 'buka-workflows-meta' }, parts.join(' · ')),
+        total > 0
+          ? h(
+              'span',
+              { className: 'buka-workflows-cardProgress', 'aria-hidden': true },
+              ...progressSegments(total, done, running),
+            )
+          : null,
+      ),
     ),
     // chip 行放在卡片按钮外：按钮不能嵌套按钮；点 chip 只开任务抽屉，不离开列表页。
     activeTasks.length === 0
@@ -240,19 +289,32 @@ function renderJobCard(page: AppContext, workflowId: string, job: JobSummary): R
       : h(
           'div',
           { className: 'buka-workflows-cardChips' },
-          ...activeTasks.map((task) =>
-            h(
+          ...activeTasks.map((task) => {
+            const actor = activeTaskActorText(page, task)
+            const awaiting = activeTaskAwaitsUser(page, task)
+            return h(
               'button',
               {
                 key: task.id,
                 type: 'button',
-                className: 'buka-workflows-chip',
+                className: `buka-workflows-chip${awaiting ? ' is-awaiting' : ''}`,
                 title: activeTaskTitle(page, task),
                 onClick: () => actions.openJobTask(job.id, task.id),
               },
-              task.typeLabel ?? task.type ?? task.id,
-            ),
-          ),
+              awaiting
+                ? h('span', {
+                    className: 'buka-workflows-chipDot',
+                    'aria-hidden': true,
+                  })
+                : null,
+              h(
+                'span',
+                { className: 'buka-workflows-chipLabel' },
+                task.typeLabel ?? task.type ?? task.id,
+              ),
+              actor === '' ? null : h('span', { className: 'buka-workflows-chipActor' }, actor),
+            )
+          }),
         ),
   )
 }

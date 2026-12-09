@@ -5233,15 +5233,52 @@ window.__ModuleLoader__.load({
     	if (raw === "") return "";
     	return /^[{["]/u.test(raw) ? "" : raw;
     }
-    /** 活动任务 chip 的悬浮说明：岗位 · 状态。 */
+    /**
+    * 活动任务的处理人文案。
+    *
+    * worker / assistant 显示名字；human 按状态区分「待你办理 / 你在办理」；开始 /
+    * 结束任务分别显示引擎与发起人。旧 Host 没有 assignee 时返回空串。
+    */
+    function activeTaskActorText(page, task) {
+    	const { t } = page;
+    	const kind = task.assignee?.kind ?? "";
+    	const name = typeof task.assignee?.name === "string" ? task.assignee.name.trim() : "";
+    	switch (kind) {
+    		case "engine": return t("boardEngine");
+    		case "starter": return t("boardStarter");
+    		case "assistant": return name === "" ? t("actorAssistant") : `${t("taskDelegatedTo")}: ${name}`;
+    		case "human": return task.status === "running" ? t("taskYouAreHandling") : t("taskWaitingForYou");
+    		case "worker": return name;
+    		default: return "";
+    	}
+    }
+    /**
+    * 任务的会话是否在等用户：有未处理的交互（审批 / plan 审阅 / 提问），或回合已
+    * 结束、会话空闲。与实时流程节点的小红点同一口径。
+    */
+    function activeTaskAwaitsUser(page, task) {
+    	if (task.status !== "running") return false;
+    	const sessionId = task.sessionId;
+    	if (typeof sessionId !== "string" || sessionId === "") return false;
+    	const status = page.sessionStatus.get(sessionId);
+    	if (status === void 0) return false;
+    	return status.pendingInteraction !== void 0 && status.pendingInteraction !== null || status.running === false;
+    }
+    /** 活动任务 chip 的悬浮说明：岗位 · 状态 · 处理人，等用户时补一句。 */
     function activeTaskTitle(page, task) {
     	const { t, state } = page;
-    	return [positionLabel(currentDefinition(state), task.position, {
-    		start: t("boardStart"),
-    		end: t("boardEnd")
-    	}), statusLabel(t, task.status)].filter((part) => part !== "").join(" · ");
+    	const parts = [
+    		positionLabel(currentDefinition(state), task.position, {
+    			start: t("boardStart"),
+    			end: t("boardEnd")
+    		}),
+    		statusLabel(t, task.status),
+    		activeTaskActorText(page, task)
+    	];
+    	if (activeTaskAwaitsUser(page, task)) parts.push(t("flowWaitingUser"));
+    	return parts.filter((part) => part !== "").join(" · ");
     }
-    /** 分段进度短线：完成点亮主色，进行中用淡一点的主色，其余是底色。 */
+    /** 分段进度：每个任务一个小正方形，完成点亮主色，进行中用淡一点的主色。 */
     function progressSegments(total, done, running) {
     	const doneCount = Math.min(done, total);
     	const runningCount = Math.min(running, total - doneCount);
@@ -5289,16 +5326,23 @@ window.__ModuleLoader__.load({
     		disabled: legacy,
     		title: legacy ? t("jobLegacyHint") : void 0,
     		onClick: legacy ? void 0 : () => actions.openJob(workflowId, job.id)
-    	}, h("span", { className: "buka-workflows-cardHead" }, h("span", { className: "buka-workflows-cardTitleGroup" }, h("span", { className: "buka-workflows-seq" }, fill(t, "jobSeq", { seq: job.seq ?? 0 })), h("span", { className: "buka-workflows-cardTitle" }, title !== "" ? title : summary !== "" ? summary : job.id)), h("span", { className: "buka-workflows-cardTags" }, oldVersion ? h("span", { className: "buka-workflows-tag" }, t("jobLegacy")) : null, unavailable ? h("span", { className: "buka-workflows-tag" }, t("workerUnavailable")) : null, renderStatusTag(t, job.status, "job"), total > 0 ? h("span", {
+    	}, h("span", { className: "buka-workflows-cardHead" }, h("span", { className: "buka-workflows-cardTitleGroup" }, h("span", { className: "buka-workflows-seq" }, fill(t, "jobSeq", { seq: job.seq ?? 0 })), h("span", { className: "buka-workflows-cardTitle" }, title !== "" ? title : summary !== "" ? summary : job.id)), h("span", { className: "buka-workflows-cardTags" }, oldVersion ? h("span", { className: "buka-workflows-tag" }, t("jobLegacy")) : null, unavailable ? h("span", { className: "buka-workflows-tag" }, t("workerUnavailable")) : null, renderStatusTag(t, job.status, "job"))), title !== "" && summary !== "" ? h("span", { className: "buka-workflows-cardDesc" }, summary) : null, h("span", { className: "buka-workflows-cardFoot" }, h("span", { className: "buka-workflows-meta" }, parts.join(" · ")), total > 0 ? h("span", {
     		className: "buka-workflows-cardProgress",
     		"aria-hidden": true
-    	}, ...progressSegments(total, done, running)) : null)), title !== "" && summary !== "" ? h("span", { className: "buka-workflows-cardDesc" }, summary) : null, h("span", { className: "buka-workflows-meta" }, parts.join(" · "))), activeTasks.length === 0 ? null : h("div", { className: "buka-workflows-cardChips" }, ...activeTasks.map((task) => h("button", {
-    		key: task.id,
-    		type: "button",
-    		className: "buka-workflows-chip",
-    		title: activeTaskTitle(page, task),
-    		onClick: () => actions.openJobTask(job.id, task.id)
-    	}, task.typeLabel ?? task.type ?? task.id))));
+    	}, ...progressSegments(total, done, running)) : null)), activeTasks.length === 0 ? null : h("div", { className: "buka-workflows-cardChips" }, ...activeTasks.map((task) => {
+    		const actor = activeTaskActorText(page, task);
+    		const awaiting = activeTaskAwaitsUser(page, task);
+    		return h("button", {
+    			key: task.id,
+    			type: "button",
+    			className: `buka-workflows-chip${awaiting ? " is-awaiting" : ""}`,
+    			title: activeTaskTitle(page, task),
+    			onClick: () => actions.openJobTask(job.id, task.id)
+    		}, awaiting ? h("span", {
+    			className: "buka-workflows-chipDot",
+    			"aria-hidden": true
+    		}) : null, h("span", { className: "buka-workflows-chipLabel" }, task.typeLabel ?? task.type ?? task.id), actor === "" ? null : h("span", { className: "buka-workflows-chipActor" }, actor));
+    	})));
     }
     // .build/workflows/client/components/workflow-list.js
     /**
@@ -10496,12 +10540,17 @@ window.__ModuleLoader__.load({
     .buka-workflows-seq{flex:none;font-family:var(--ds-font-family-code);font-size:var(--buka-text-code, 11px);line-height:var(--buka-line-16, 16px);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-markdown-code-block);color:var(--dsw-alias-label-tertiary);padding:1px var(--buka-space-1, 4px)}
     .buka-workflows-meta{color:var(--dsw-alias-label-tertiary);margin:0;font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px);overflow-wrap:anywhere}
     .buka-workflows-cardItem{display:flex;flex-direction:column;gap:2px;min-width:0}
-    .buka-workflows-cardProgress{display:flex;align-items:center;gap:2px;margin-left:auto;flex:0 1 auto;max-width:45%;min-width:0;overflow:hidden}
-    .buka-workflows-progressSegment{display:block;height:3px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);flex:1 1 0;min-width:2px;max-width:6px}
+    .buka-workflows-cardFoot{display:flex;align-items:flex-end;gap:var(--buka-space-2, 8px);min-width:0}
+    .buka-workflows-cardFoot .buka-workflows-meta{flex:1 1 auto;min-width:0}
+    .buka-workflows-cardProgress{display:flex;flex-wrap:wrap;justify-content:flex-end;align-content:flex-end;gap:2px;margin-left:auto;flex:0 1 auto;max-width:60%;min-width:0}
+    .buka-workflows-progressSegment{display:block;width:6px;height:6px;border-radius:1px;background:var(--dsw-alias-bg-layer-2);flex:0 0 auto}
     .buka-workflows-progressSegment.is-done{background:var(--dsw-alias-brand-primary)}
     .buka-workflows-progressSegment.is-running{background:var(--dsw-alias-brand-primary);opacity:.45}
     .buka-workflows-cardChips{display:flex;flex-wrap:wrap;gap:var(--buka-space-1, 4px);padding:0 var(--buka-space-3, 12px) var(--buka-space-2, 8px)}
-    .buka-workflows-chip{display:inline-flex;align-items:center;max-width:100%;height:20px;padding:0 var(--buka-space-2, 8px);border:0.5px solid var(--dsw-alias-border-l2);border-radius:999px;background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:var(--buka-text-code, 11px);line-height:var(--buka-line-16, 16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+    .buka-workflows-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;height:20px;padding:0 var(--buka-space-2, 8px);border:0.5px solid var(--dsw-alias-border-l2);border-radius:999px;background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:var(--buka-text-code, 11px);line-height:var(--buka-line-16, 16px);white-space:nowrap;overflow:hidden;cursor:pointer}
+    .buka-workflows-chipLabel{min-width:0;overflow:hidden;text-overflow:ellipsis}
+    .buka-workflows-chipActor{flex:none;max-width:120px;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-tertiary)}
+    .buka-workflows-chipDot{width:6px;height:6px;border-radius:999px;background:var(--dsw-alias-state-error-primary);flex:none}
     @media (hover:hover){.buka-workflows-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
     .buka-workflows-chip:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:1px}
     .buka-workflows-filters{display:flex;flex-wrap:wrap;gap:var(--buka-space-2, 8px)}

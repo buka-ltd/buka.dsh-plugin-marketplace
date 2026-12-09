@@ -84,12 +84,17 @@ ${THEME}
 .buka-workflows-seq{flex:none;font-family:var(--ds-font-family-code);font-size:var(--buka-text-code, 11px);line-height:var(--buka-line-16, 16px);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-markdown-code-block);color:var(--dsw-alias-label-tertiary);padding:1px var(--buka-space-1, 4px)}
 .buka-workflows-meta{color:var(--dsw-alias-label-tertiary);margin:0;font-size:var(--buka-text-meta, 12px);line-height:var(--buka-line-18, 18px);overflow-wrap:anywhere}
 .buka-workflows-cardItem{display:flex;flex-direction:column;gap:2px;min-width:0}
-.buka-workflows-cardProgress{display:flex;align-items:center;gap:2px;margin-left:auto;flex:0 1 auto;max-width:45%;min-width:0;overflow:hidden}
-.buka-workflows-progressSegment{display:block;height:3px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);flex:1 1 0;min-width:2px;max-width:6px}
+.buka-workflows-cardFoot{display:flex;align-items:flex-end;gap:var(--buka-space-2, 8px);min-width:0}
+.buka-workflows-cardFoot .buka-workflows-meta{flex:1 1 auto;min-width:0}
+.buka-workflows-cardProgress{display:flex;flex-wrap:wrap;justify-content:flex-end;align-content:flex-end;gap:2px;margin-left:auto;flex:0 1 auto;max-width:60%;min-width:0}
+.buka-workflows-progressSegment{display:block;width:6px;height:6px;border-radius:1px;background:var(--dsw-alias-bg-layer-2);flex:0 0 auto}
 .buka-workflows-progressSegment.is-done{background:var(--dsw-alias-brand-primary)}
 .buka-workflows-progressSegment.is-running{background:var(--dsw-alias-brand-primary);opacity:.45}
 .buka-workflows-cardChips{display:flex;flex-wrap:wrap;gap:var(--buka-space-1, 4px);padding:0 var(--buka-space-3, 12px) var(--buka-space-2, 8px)}
-.buka-workflows-chip{display:inline-flex;align-items:center;max-width:100%;height:20px;padding:0 var(--buka-space-2, 8px);border:0.5px solid var(--dsw-alias-border-l2);border-radius:999px;background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:var(--buka-text-code, 11px);line-height:var(--buka-line-16, 16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.buka-workflows-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;height:20px;padding:0 var(--buka-space-2, 8px);border:0.5px solid var(--dsw-alias-border-l2);border-radius:999px;background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:var(--buka-text-code, 11px);line-height:var(--buka-line-16, 16px);white-space:nowrap;overflow:hidden;cursor:pointer}
+.buka-workflows-chipLabel{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.buka-workflows-chipActor{flex:none;max-width:120px;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-tertiary)}
+.buka-workflows-chipDot{width:6px;height:6px;border-radius:999px;background:var(--dsw-alias-state-error-primary);flex:none}
 @media (hover:hover){.buka-workflows-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .buka-workflows-chip:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:1px}
 .buka-workflows-filters{display:flex;flex-wrap:wrap;gap:var(--buka-space-2, 8px)}
